@@ -250,17 +250,13 @@ def _fetch_release(tag, dest):
     """Downloads the release's node files + manifest, verifies the signature (cosign keyless, our workflow on that
     tag) and every file's sha256. Returns the manifest. Everything is downloaded into <dest>.part and moved to <dest>
     only after all checks passed: a failed check leaves nothing in the cache that a later step could trust."""
-    rel = http_json(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}", {"Accept": "application/vnd.github+json"})
-    assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
-    for n in ("manifest.json", "manifest.json.sigstore.json"):
-        if n not in assets:
-            raise RuntimeError(f"release {tag} has no {n}")
+    base = f"https://github.com/{REPO}/releases/download/{tag}/"  # deterministic: no GitHub API (60 requests/h)
     final, dest = dest, dest.rstrip("/") + ".part"
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest)
 
     def get(name):
-        with urllib.request.urlopen(assets[name], timeout=120) as r, open(os.path.join(dest, name), "wb") as f:
+        with urllib.request.urlopen(base + name, timeout=120) as r, open(os.path.join(dest, name), "wb") as f:
             shutil.copyfileobj(r, f)
 
     get("manifest.json")
@@ -275,8 +271,8 @@ def _fetch_release(tag, dest):
         if not m or not ALLOWED_REPOS.match(m["repo"]) or ref.rsplit(":", 1)[0] != m["repo"]:
             raise RuntimeError(f"manifest image not allowed: {ref} -> {dref}")
     for name, sha in man["files"].items():
-        if name not in RELEASE_FILES or name not in assets:
-            raise RuntimeError(f"unexpected or missing file {name}")
+        if name not in RELEASE_FILES:
+            raise RuntimeError(f"unexpected file {name}")
         get(name)
         if hashlib.sha256(open(os.path.join(dest, name), "rb").read()).hexdigest() != sha:
             raise RuntimeError(f"{name}: sha256 mismatch")
@@ -299,7 +295,7 @@ def busy_streams():
     b = read_json(os.path.join(CTL, "busy.json"))
     if not b or time.time() - float(b.get("at", 0)) > 30:
         return None
-    return int(b.get("viewers", b.get("streams", 0)))  # connector 0.8.2+: viewer work only, not /gen or /capabilities
+    return int(b.get("viewers", 0))  # viewer work only, not /gen or /capabilities
 
 
 def tts_idle():
@@ -390,9 +386,7 @@ class Updater:
         services = run(cmd + ["--profile", "init", "config", "--services"], env=env, check=False).stdout.split()
         if "translate" not in services or "init-opus" not in services:
             return False  # a node (or a test stand) without the Opus-MT models volume
-        r = run(cmd + ["run", "--rm", "--no-deps", "--entrypoint", "cat", "translate",
-                       "/cache/opus-mt/.models-version"], check=False, env=env, timeout=300)
-        return r.stdout.strip() != want
+        return self.opus_have() != want
 
     def pull(self, tag, man, may_run):
         """pulls by digest and tags; stops (returns False) as soon as may_run() says no"""

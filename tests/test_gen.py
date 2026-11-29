@@ -207,7 +207,7 @@ try:
     print("cancel ok")
 
     # busy: viewers on the node -> a new part waits (paused), then runs
-    json.dump({"streams": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
+    json.dump({"viewers": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
     call("POST", "/v1/jobs", job("r-1-b-1", part="info"))
     time.sleep(7)
     j = json.loads(call("GET", "/v1/jobs/r-1-b-1")[1])
@@ -221,11 +221,11 @@ try:
     h = json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health"))
     assert h.get("lease_s_max") == 86400 and "unfetched" in h, h
     assert call("POST", "/v1/jobs", {**job("r-l-1", part="info"), "lease_s": 30})[0] == 422  # under 60
-    json.dump({"streams": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
+    json.dump({"viewers": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
     assert call("POST", "/v1/jobs", {**job("r-l-1", part="info"), "lease_s": 60})[0] == 202
     assert call("POST", "/v1/jobs", job("r-l-2", part="info"))[0] == 202
     for _ in range(14):        # 70 s: keep the viewer "on" (busy.json older than 30 s counts as unknown)
-        json.dump({"streams": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
+        json.dump({"viewers": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
         time.sleep(5)
     j = json.loads(_call("GET", "/v1/jobs/r-l-1")[1])
     assert j["status"] == "canceled" and j["error_code"] == "lease_expired", j
@@ -234,6 +234,44 @@ try:
     os.remove(os.path.join(ctl, "busy.json"))
     assert wait("r-l-2")["status"] == "done"
     print("#38 lease: an unasked part is canceled, one without lease_s waits ok")
+
+    # #83: a body arriving in two chunks that split one Ukrainian letter keeps the letter (the composition id comes
+    # back in Remotion's "no composition" error)
+    import socket
+    body = json.dumps({**job("r-utf-1", part="info"), "settings": {"composition": "Фікстура"}}, ensure_ascii=False).encode()
+    cut = body.index("Ф".encode()) + 1
+    sk = socket.create_connection(("127.0.0.1", PORT))
+    sk.sendall(f"POST /v1/jobs HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {KEY}\r\nContent-Type: application/json\r\n"
+               f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body[:cut])
+    time.sleep(0.5)
+    sk.sendall(body[cut:])
+    assert b" 202 " in sk.recv(4096).split(b"\r\n")[0]
+    sk.close()
+    j = wait("r-utf-1")
+    assert j["error_code"] == "no_composition" and "Фікстура" in j["error"], j
+    print("#83 a letter split between chunks stays whole ok")
+
+    # Fable #2: while the node drains, a queued part is handed back (canceled, error_code draining), not kept waiting
+    json.dump({"state": "draining"}, open(os.path.join(ctl, "status.json"), "w"))
+    assert call("POST", "/v1/jobs", job("r-dr-1", part="info"))[0] == 202
+    j = wait("r-dr-1", timeout=30)
+    assert j["status"] == "canceled" and j["error_code"] == "draining", j
+    os.remove(os.path.join(ctl, "status.json"))
+    print("draining: queued part handed back ok")
+
+    # Fable #8: a bundle with a symbolic link (a way out of the bundle for the page) is refused
+    lk = tempfile.mkdtemp(dir=work)
+    os.symlink("/ctl/status.json", os.path.join(lk, "leak.json"))
+    open(os.path.join(lk, "index.html"), "w").write("<html></html>")
+    tgz = os.path.join(work, "link.tgz")
+    subprocess.run(["tar", "-czf", tgz, "-C", lk, "."], check=True)
+    lraw = open(tgz, "rb").read(); lsha = hashlib.sha256(lraw).hexdigest()
+    os.rename(tgz, os.path.join(media, lsha))
+    body = {**job("r-link-1", part="info"), "inputs": [{"role": "bundle", "sha256": lsha, "bytes": len(lraw)}]}
+    assert call("POST", "/v1/jobs", body)[0] == 202
+    j = wait("r-link-1")
+    assert j["status"] == "error" and j["error_code"] == "input_corrupt" and "symbolic" in j["error"], j
+    print("bundle with a symbolic link refused ok")
 
     # large bundles (~320 MB, three cold downloads from an HTTP/1.0 server that closes the connection): the
     # download must not take gen down (undici's fetch did, 3 of 6 times at 600 MB)

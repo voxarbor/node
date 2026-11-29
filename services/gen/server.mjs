@@ -107,15 +107,16 @@ async function sampleLoad() {
   load.external = now() - load.busySince >= 60;
 }
 
+const draining = () => readJSON(path.join(CTL, "status.json"))?.state === "draining";
+
 // why a new part may not start now (null = it may)
 async function busyReason() {
   if (env.GEN_PAUSE === "1") return "paused (GEN_PAUSE=1)";
   if (env.NODE_MODE === "gentle") return "economy mode";
   const b = readJSON(path.join(CTL, "busy.json"));
   // connector 0.8.2+: "viewers" = live requests of viewer work (not the coordinator's /gen polling, not /capabilities)
-  if (b && (b.viewers ?? b.streams) > 0 && now() - (b.at || 0) < 30) return "serving viewers";
-  const st = readJSON(path.join(CTL, "status.json"));
-  if (st && st.state === "draining") return "draining for an update";
+  if (b && b.viewers > 0 && now() - (b.at || 0) < 30) return "serving viewers";
+  if (draining()) return "draining for an update";
   if (await ttsBusy()) return "voicing";
   if (load.external) return "the machine is busy";
   return null;
@@ -203,7 +204,7 @@ async function download(url, dest, job) {  // -> sha256 hex of what was written
       const tick = setInterval(() => fsp.stat(dest).then((st) => { job.fetched_bytes = st.size; }, () => {}), 1000);
       p.on("close", (code) => {
         clearInterval(tick); job.fetch_proc = null;
-        if (job.abort.signal.aborted) return reject(Object.assign(new Error("canceled"), { code: "canceled" }));
+        if (job.status === "canceled") return reject(Object.assign(new Error("canceled"), { code: "canceled" }));
         if (code === 0) return resolve();
         const http4 = /error: (4\d\d)/.exec(err);
         reject(Object.assign(new Error(`bundle download: curl ${code} ${err.trim()}`),
@@ -254,6 +255,9 @@ async function ensureBundle(job) {
   try {  // audit #11: a failed or too large unpack leaves nothing behind and is reported as such
     if (head[0] === 0x50 && head[1] === 0x4b) await run("unzip", ["-q", tmp, "-d", work]);
     else await run("tar", ["-xf", tmp, "-C", work, "--no-same-owner", "--no-same-permissions"]);
+    // a link could point the page outside the bundle (/cache/out, /ctl): a bundle with one is refused (Fable #8)
+    if ((await fsp.readdir(work, { recursive: true, withFileTypes: true })).some((d) => d.isSymbolicLink()))
+      throw Object.assign(new Error("the bundle contains symbolic links"), { code: "input_corrupt" });
     if ((await diskFreeGB(BUNDLES)) < MIN_FREE_GB) throw Object.assign(new Error(
       `the unpacked bundle left less than ${MIN_FREE_GB} GB free on the disk`), { code: "disk_full" });
   } catch (e) {
@@ -312,6 +316,14 @@ function view(j) {
 }
 
 async function pump() {
+  // a queued part cannot start while the node drains for an update: hand it back at once, so the coordinator gives
+  // it to another node instead of the node and the part waiting for each other (canceled = no try counted)
+  if (queue.length && draining())
+    for (const id of [...queue]) {
+      const j = jobs.get(id);
+      cancel(j); j.error = "the node is updating: give this part to another node"; j.error_code = "draining";
+      log("job", id, "canceled: draining");
+    }
   if (running || !queue.length) return;
   const reason = await busyReason();
   for (const id of queue) { const j = jobs.get(id); j.status = reason ? "paused" : "queued"; j.busy_reason = reason; }
@@ -352,7 +364,8 @@ async function work(job) {
   const t0 = now();
   const res = await new Promise((resolve) => {
     const p = spawn("nice", ["-n", "10", process.execPath, new URL("./render.mjs", import.meta.url).pathname],
-                    { stdio: ["pipe", "pipe", "pipe"], detached: true });
+                    { stdio: ["pipe", "pipe", "pipe"], detached: true,
+                      env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "API_KEY")) });  // the bundle's JS never sees the node token (Fable #8)
     job.proc = p;
     let buf = "", stderr = "", last = null;
     p.stdout.on("data", (d) => {
@@ -398,6 +411,10 @@ async function work(job) {
     const sha = hash.digest("hex");
     const final = path.join(OUT, sha + path.extname(file));
     await fsp.rename(file, final);
+    if (job.status === "canceled" || !jobs.has(job.id)) {  // canceled or deleted while hashing: nothing will fetch it (Fable #9)
+      if (![...jobs.values()].some((j) => (j.files || []).includes(final))) await fsp.rm(final, { force: true });
+      return;
+    }
     const bytes = (await fsp.stat(final)).size;
     job.outputs = [{ sha256: sha, mime: part === "audio" ? "audio/wav" : "video/mp4", bytes, frames: last.frames,
                      seconds: Math.round(last.seconds * 1000) / 1000, frames_total: info.frames_total, fps: info.fps,
@@ -412,7 +429,6 @@ async function work(job) {
 function cancel(job) {
   if (["done", "error", "canceled"].includes(job.status)) return;
   job.status = "canceled"; job.ended = now();
-  job.abort.abort();
   if (job.fetch_proc) { try { job.fetch_proc.kill("SIGKILL"); } catch { /* gone */ } }
   const i = queue.indexOf(job.id); if (i >= 0) queue.splice(i, 1);
   if (job.proc) { try { process.kill(-job.proc.pid, "SIGKILL"); } catch { /* gone */ } }  // render.mjs and its Chrome
@@ -486,14 +502,15 @@ const server = http.createServer(async (req, res) => {
     if (req.headers.authorization !== `Bearer ${API_KEY}` || !API_KEY) return json(res, 401, { detail: "invalid token" });
     let m;
     if (req.method === "POST" && url.pathname === "/v1/jobs") {
-      let raw = "";
-      for await (const c of req) { raw += c; if (raw.length > PROPS_MAX + 64 * 1024) return json(res, 413, { detail: "body too large" }); }
+      const chunks = []; let size = 0;  // bytes, decoded once: a letter split between two chunks stays whole (#83)
+      for await (const c of req) { chunks.push(c); size += c.length; if (size > PROPS_MAX + 64 * 1024) return json(res, 413, { detail: "body too large" }); }
+      const raw = Buffer.concat(chunks).toString("utf8");
       let body; try { body = JSON.parse(raw); } catch { return json(res, 422, { detail: "invalid JSON" }); }
       let v; try { v = validate(body); } catch (e) { return json(res, e.status || 422, { detail: e.message }); }
       const old = jobs.get(body.id);
       if (old) return json(res, 202, view(old));  // the same id again: the same job (idempotent)
       const job = { id: body.id, ...v, status: "queued", progress: 0, frames_done: 0, frames: null, outputs: [],
-                    created: now(), seen: now(), abort: new AbortController() };
+                    created: now(), seen: now() };
       jobs.set(job.id, job); queue.push(job.id);
       setImmediate(pump);
       return json(res, 202, view(job));
