@@ -7,6 +7,7 @@ x-common: &common
   environment: &env
     API_KEY: ${NODE_TOKEN:?set NODE_TOKEN in .env}
     NODE_MODE: ${NODE_MODE:-normal}   # gentle: one task at a time, half the CPU threads (docs/gateway.md)
+    CONNECT_MAX_STREAMS: ${CONNECT_MAX_STREAMS:-16}   # connector's limit; node-info reports the same (audit #95)
   logging:
     driver: json-file
     options: { max-size: "10m", max-file: "3" }
@@ -134,7 +135,6 @@ services:
       COORDINATOR_URL: ${COORDINATOR_URL:-}
       NODE_JOIN_CODE: ${NODE_JOIN_CODE:-}
       NODE_NAME: ${NODE_NAME:-}
-      CONNECT_MAX_STREAMS: ${CONNECT_MAX_STREAMS:-16}
     volumes:
       - connector-state:/state
       - updater-ctl:/ctl          # tells node-updater the coordinator's desired version and the node's load
