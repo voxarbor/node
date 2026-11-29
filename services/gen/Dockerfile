@@ -1,4 +1,4 @@
-# VoxArbor Node /gen: Remotion Render (model "remotion", kind render). Node 22, @remotion/renderer 4.0.545 with its own
+# VoxArbor Node /gen: Remotion Render (model "remotion", kind render). Node 22, @remotion/renderer 4.0.547 (+ 4.0.545 in versions/ for a transition) with its own
 # compositor and ffmpeg, Chrome Headless Shell (downloaded at build) and the libraries it needs; Vulkan / EGL loaders
 # for gl=vulkan|angle|egl on GPU nodes (the NVIDIA driver libraries come from the container toolkit at run time).
 FROM node:22.23.5-bookworm-slim
@@ -15,6 +15,10 @@ RUN npm ci --omit=dev --no-audit --no-fund \
     && chmod -R a+rX /app/node_modules \
     && shell=$(find /app/node_modules -type f -name chrome-headless-shell | head -1) && test -x "$shell" \
     && missing=$(ldd "$shell" | grep "not found" || true) && if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+# older Remotion versions still rendered during a transition: their own renderer and compositor, the same Chrome
+COPY versions ./versions
+RUN for d in versions/*/; do (cd "$d" && npm ci --omit=dev --no-audit --no-fund) || exit 1; done \
+    && chmod -R a+rX /app/versions
 COPY VERSION server.mjs render.mjs ./
 RUN mkdir -p /cache && chown 65534:65534 /cache
 USER 65534:65534

@@ -1,17 +1,29 @@
 // One Remotion part, run by server.mjs as a child process (killed on cancel). Reads the job as JSON on stdin and
 // writes JSON lines on stdout: {type:"info", frames_total, fps, width, height, seconds}, {type:"progress",
 // frames_done, progress}, {type:"done", file, frames, seconds}, {type:"error", code, message[, frames_total]}.
-import { renderMedia, selectComposition } from "@remotion/renderer";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const job = JSON.parse(input);
 const chromiumOptions = { gl: job.gl || null };
+// the renderer of the bundle's Remotion version: the newest in /app/node_modules, older ones in /app/versions/<v>
+// (a transition: both render with the same Chrome Headless Shell, downloaded once by the newest)
+const root = job.remotion_dir || new URL(".", import.meta.url).pathname;
+const { renderMedia, selectComposition } = await import(
+  pathToFileURL(createRequire(root + "/package.json").resolve("@remotion/renderer")).href);
+const SHELLS = new URL("./node_modules/.remotion/chrome-headless-shell", import.meta.url).pathname;
+const found = (() => { try { return fs.readdirSync(SHELLS, { recursive: true }); } catch { return []; } })()
+  .find((f) => path.basename(f) === "chrome-headless-shell" && fs.statSync(path.join(SHELLS, f)).isFile());
+const browserExecutable = found ? path.join(SHELLS, found) : null;  // null: the renderer finds or fetches its own
 
 try {
   const comp = await selectComposition({ serveUrl: job.serveUrl, id: job.composition, inputProps: job.props || {},
-                                         chromiumOptions, logLevel: "error" });
+                                         chromiumOptions, browserExecutable, logLevel: "error" });
   const info = { frames_total: comp.durationInFrames, fps: comp.fps, width: comp.width, height: comp.height,
                  seconds: comp.durationInFrames / comp.fps };
   out({ type: "info", ...info });
@@ -25,7 +37,7 @@ try {
   const frames = b - a + 1;
   let last = 0;
   const common = { composition: comp, serveUrl: job.serveUrl, inputProps: job.props || {}, frameRange: [a, b],
-                   outputLocation: job.output, chromiumOptions, logLevel: "error", overwrite: true,
+                   outputLocation: job.output, chromiumOptions, browserExecutable, logLevel: "error", overwrite: true,
                    concurrency: job.concurrency || null };
   if (job.part === "audio") {
     // audio only: WAV (Remotion's sample rate is 48 kHz); the coordinator encodes aac/opus when muxing

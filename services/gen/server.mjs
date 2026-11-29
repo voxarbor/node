@@ -28,6 +28,11 @@ const GL_DEFAULT = env.GEN_GL || "swangle";
 const OUTPUT_TTL_S = Number(env.GEN_OUTPUT_TTL_S || 7200);
 const PROPS_MAX = 256 * 1024;
 const REMOTION = JSON.parse(fs.readFileSync(new URL("./node_modules/remotion/package.json", import.meta.url))).version;
+// older Remotion versions still rendered during a transition (each in /app/versions/<v>, see the Dockerfile)
+const VERSIONS_DIR = new URL("./versions/", import.meta.url).pathname;
+const OLDER = (() => { try { return fs.readdirSync(VERSIONS_DIR).filter((v) => /^\d+\.\d+\.\d+$/.test(v)); } catch { return []; } })();
+const VERSIONS = [REMOTION, ...OLDER.filter((v) => v !== REMOTION)];
+const remotionDir = (v) => (v && v !== REMOTION ? path.join(VERSIONS_DIR, v) : null);
 const VERSION = fs.readFileSync(new URL("./VERSION", import.meta.url), "utf8").trim();
 const HOST_CORES = os.cpus().length;  // the whole machine: for "someone else loads it" (loadavg is host-wide)
 // cores this container may use: the cgroup CPU limit (compose deploy.resources.limits.cpus), as Remotion counts them
@@ -300,7 +305,8 @@ function validate(body) {
   if (s.frames !== undefined && !(Array.isArray(s.frames) && s.frames.length === 2 && s.frames.every((x) => Number.isInteger(x) && x >= 0) && s.frames[0] <= s.frames[1]))
     err("settings.frames: [from, to], integers, from <= to");
   if (s.gl === "vulkan" && DEVICE !== "cuda") err("settings.gl: vulkan only on a GPU node");
-  if (s.remotion_version && s.remotion_version !== REMOTION) err(`unsupported_remotion_version: this node renders ${REMOTION}`);
+  if (s.remotion_version && !VERSIONS.includes(s.remotion_version))
+    err(`unsupported_remotion_version: this node renders ${VERSIONS.join(", ")}`);
   const inp = (body.inputs || []).find((i) => i && i.role === "bundle");
   if (!inp || !/^[0-9a-f]{64}$/.test(inp.sha256 || "")) err("inputs: [{role: \"bundle\", sha256}] required");
   if (body.lease_s !== undefined && !(Number.isInteger(body.lease_s) && body.lease_s >= 60 && body.lease_s <= LEASE_MAX_S))
@@ -312,7 +318,7 @@ function view(j) {
   return { id: j.id, model: "remotion", kind: "render", status: j.status, progress: j.progress, frames_done: j.frames_done,
            frames: j.frames, eta_s: j.eta_s ?? null, error: j.error || null, error_code: j.error_code || null,
            frames_total: j.info?.frames_total ?? null, outputs: j.outputs, busy_reason: j.busy_reason || null,
-           fetched_bytes: j.fetched_bytes || 0, created_at: j.created, started_at: j.started || null, ended_at: j.ended || null };
+           fetched_bytes: j.fetched_bytes || 0, remotion: j.remotion || null, created_at: j.created, started_at: j.started || null, ended_at: j.ended || null };
 }
 
 async function pump() {
@@ -346,10 +352,13 @@ async function work(job) {
   job.started = now();
   const meta = await ensureBundle(job);
   if (job.status === "canceled") return;
-  if (meta.remotion && meta.remotion !== REMOTION)
-    throw Object.assign(new Error(`unsupported_remotion_version: the bundle uses remotion ${meta.remotion}, this node renders ${REMOTION}`),
-                        { code: "unsupported_remotion_version" });
   const s = job.settings;
+  // the bundle's own version decides (it was built with it); without one, the asked one, else the newest
+  const ver = meta.remotion || s.remotion_version || REMOTION;
+  if (!VERSIONS.includes(ver))
+    throw Object.assign(new Error(`unsupported_remotion_version: the bundle uses remotion ${ver}, this node renders ${VERSIONS.join(", ")}`),
+                        { code: "unsupported_remotion_version" });
+  job.remotion = ver;
   const part = s.part || "video";
   await fsp.mkdir(OUT, { recursive: true });
   const file = path.join(OUT, `${job.id}.${part === "audio" ? "wav" : "mp4"}`);
@@ -359,7 +368,7 @@ async function work(job) {
   const req = { serveUrl: path.join(BUNDLES, job.input.sha256, meta.root), composition: s.composition, props: s.props || {},
                 part, frames: s.frames, codec: s.codec || "h264", crf: s.crf ?? 18, pix_fmt: s.pix_fmt || "yuv420p",
                 concurrency: Math.min(CORES, s.concurrency || CONCURRENCY),  // Remotion refuses more than CORES
-                gl: s.gl || GL_DEFAULT, output: file };
+                gl: s.gl || GL_DEFAULT, output: file, remotion_dir: remotionDir(ver) };
   job.status = "running";
   const t0 = now();
   const res = await new Promise((resolve) => {
@@ -487,7 +496,7 @@ async function health() {
            // finished results the coordinator has not fetched and deleted yet: the updater waits for them (#16)
            unfetched: [...jobs.values()].filter((j) => j.status === "done" && (j.files || []).length).length,
            lease_s_max: LEASE_MAX_S,
-           bundles: cachedBundles(), cache_gb: CACHE_GB, perf: fpsHour(), settings: SETTINGS, versions: [REMOTION],
+           bundles: cachedBundles(), cache_gb: CACHE_GB, perf: fpsHour(), settings: SETTINGS, versions: VERSIONS,
            cores: CORES, host_cores: HOST_CORES, concurrency_default: CONCURRENCY,
            memory_gb: Math.round(memBytes() / 1e8) / 10,
            cpu_free_cores: Math.max(0, Math.min(CORES, Math.round((HOST_CORES - os.loadavg()[0]) * 10) / 10)) };
@@ -559,4 +568,4 @@ setInterval(async () => {  // results the coordinator did not fetch and delete
 fs.rmSync(OUT, { recursive: true, force: true });  // parts of a previous run are of no use (the coordinator retries)
 for (const d of (() => { try { return fs.readdirSync(BUNDLES); } catch { return []; } })())  // half-done downloads, unpacks
   if (/^\.[0-9a-f]{64}\.\d+\.(part|dir)$/.test(d)) fs.rmSync(path.join(BUNDLES, d), { recursive: true, force: true });
-server.listen(8000, "0.0.0.0", () => log(`gen ${VERSION}: remotion ${REMOTION}, ${DEVICE}, gl ${GL_DEFAULT}, ${CORES} of ${HOST_CORES} cores, ${(memBytes() / 1e9).toFixed(1)} GB, ${CONCURRENCY} render threads by default`));
+server.listen(8000, "0.0.0.0", () => log(`gen ${VERSION}: remotion ${VERSIONS.join(" + ")}, ${DEVICE}, gl ${GL_DEFAULT}, ${CORES} of ${HOST_CORES} cores, ${(memBytes() / 1e9).toFixed(1)} GB, ${CONCURRENCY} render threads by default`));

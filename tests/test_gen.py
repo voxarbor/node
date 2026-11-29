@@ -35,19 +35,31 @@ def docker_rm(*names):
 # 1. the fixture bundle: tar.gz with package.json (the remotion version) and the `remotion bundle` folder
 media = os.path.join(work, "media")
 os.makedirs(media)
-sh("docker", "run", "--rm", "-v", f"{FIX}:/src:ro", "-v", f"{work}:/out", NODE, "sh", "-c",
-   "cp -r /src /tmp/f && cd /tmp/f && (for i in 1 2 3; do npm ci --no-audit --no-fund >/tmp/npm.log 2>&1 && exit 0; "
-   "sleep 5; done; tail -20 /tmp/npm.log; exit 1) && mkdir -p public "
-   "&& node -e \"const fs=require('fs');const sr=48000,n=sr*4,b=Buffer.alloc(44+n*2);b.write('RIFF',0);"
-   "b.writeUInt32LE(36+n*2,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);"
-   "b.writeUInt32LE(sr,24);b.writeUInt32LE(sr*2,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);"
-   "b.writeUInt32LE(n*2,40);for(let i=0;i<n;i++)b.writeInt16LE(Math.round(8000*Math.sin(2*Math.PI*440*i/sr)),44+i*2);"
-   "fs.writeFileSync('public/tone.wav',b)\" && node bundle.mjs /tmp/pack/build >/dev/null "
-   "&& cp package.json /tmp/pack/ && tar -czf /out/bundle.tgz -C /tmp/pack . && chmod 644 /out/bundle.tgz")
-raw = open(os.path.join(work, "bundle.tgz"), "rb").read()
-SHA = hashlib.sha256(raw).hexdigest()
-os.rename(os.path.join(work, "bundle.tgz"), os.path.join(media, SHA))
-print(f"bundle {SHA[:12]} {len(raw) / 1e6:.1f} MB")
+def build_bundle(old=None):
+    """the fixture bundle (Remotion of tests/remotion-fixture); old: the same built with another Remotion version"""
+    swap = (f" && (for i in 1 2 3; do npm install --no-save --no-audit --no-fund remotion@{old} @remotion/bundler@{old}"
+            f" >/tmp/npm.log 2>&1 && exit 0; sleep 10; done; tail -20 /tmp/npm.log; exit 1)"
+            f" && node -e \"const f='package.json',p=JSON.parse(require('fs').readFileSync(f));"
+            f"p.dependencies.remotion=p.dependencies['@remotion/bundler']='{old}';"
+            f"require('fs').writeFileSync(f,JSON.stringify(p))\"") if old else ""
+    sh("docker", "run", "--rm", "-v", f"{FIX}:/src:ro", "-v", f"{work}:/out", NODE, "sh", "-c",
+       "cp -r /src /tmp/f && cd /tmp/f && (for i in 1 2 3; do npm ci --no-audit --no-fund >/tmp/npm.log 2>&1 && exit 0; "
+       "sleep 5; done; tail -20 /tmp/npm.log; exit 1)" + swap + " && mkdir -p public "
+       "&& node -e \"const fs=require('fs');const sr=48000,n=sr*4,b=Buffer.alloc(44+n*2);b.write('RIFF',0);"
+       "b.writeUInt32LE(36+n*2,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);"
+       "b.writeUInt32LE(sr,24);b.writeUInt32LE(sr*2,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);"
+       "b.writeUInt32LE(n*2,40);for(let i=0;i<n;i++)b.writeInt16LE(Math.round(8000*Math.sin(2*Math.PI*440*i/sr)),44+i*2);"
+       "fs.writeFileSync('public/tone.wav',b)\" && node bundle.mjs /tmp/pack/build >/dev/null "
+       "&& cp package.json /tmp/pack/ && tar -czf /out/bundle.tgz -C /tmp/pack . && chmod 644 /out/bundle.tgz")
+    data = open(os.path.join(work, "bundle.tgz"), "rb").read()
+    sha = hashlib.sha256(data).hexdigest()
+    os.rename(os.path.join(work, "bundle.tgz"), os.path.join(media, sha))
+    print(f"bundle {sha[:12]} {len(data) / 1e6:.1f} MB" + (f" (remotion {old})" if old else ""))
+    return sha, data
+
+
+SHA, raw = build_bundle()
+OLD_SHA, old_raw = build_bundle("4.0.545")   # a bundle of the previous Remotion: the transition (gen 0.2.0)
 
 # 2. a fake coordinator media endpoint and the gen service on one network
 subprocess.run(["docker", "network", "create", NET], capture_output=True)
@@ -119,7 +131,8 @@ def fetch(sha, path):
 
 try:
     h = start_gen()
-    assert h["remotion"] == "4.0.545" and h["slots"] == 1 and h["bundles"] == [], h
+    assert h["remotion"] == "4.0.547" and h["versions"] == ["4.0.547", "4.0.545"], h
+    assert h["slots"] == 1 and h["bundles"] == [], h
     # errors before any work
     st, b = call("POST", "/v1/jobs", job("bad1", foo=1))
     assert st == 422 and b"settings.foo" in b, (st, b)
@@ -234,6 +247,16 @@ try:
     os.remove(os.path.join(ctl, "busy.json"))
     assert wait("r-l-2")["status"] == "done"
     print("#38 lease: an unasked part is canceled, one without lease_s waits ok")
+
+    # Remotion transition: a bundle built with 4.0.545 renders with 4.0.545, the fixture's with 4.0.547
+    body = {**job("r-old-1", frames=[0, 9]), "inputs": [{"role": "bundle", "sha256": OLD_SHA, "bytes": len(old_raw)}]}
+    assert call("POST", "/v1/jobs", body)[0] == 202
+    j = wait("r-old-1")
+    assert j["status"] == "done" and j["remotion"] == "4.0.545" and j["outputs"][0]["frames"] == 10, j
+    assert call("POST", "/v1/jobs", job("r-new-1", frames=[0, 9]))[0] == 202
+    j = wait("r-new-1")
+    assert j["status"] == "done" and j["remotion"] == "4.0.547", j
+    print("two Remotion versions: each bundle renders with its own ok")
 
     # #83: a body arriving in two chunks that split one Ukrainian letter keeps the letter (the composition id comes
     # back in Remotion's "no composition" error)
