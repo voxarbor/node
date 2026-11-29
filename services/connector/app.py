@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import json
 import logging
 import os
@@ -305,6 +306,8 @@ class Link:
             item = st.chunks.popleft()
             if not st.chunks and st.closed:
                 self.out.pop(st.id, None)
+                with contextlib.suppress(ValueError):  # audit #61: ended streams leave the round-robin too
+                    self.rr.remove(st.id)
             if isinstance(item, bytes):
                 await self.ws.send(struct.pack(">I", st.id) + item)
             else:  # the stream's closing frame, queued after its data (res_end / res_error)
