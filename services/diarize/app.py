@@ -28,6 +28,9 @@ IDLE_TTL = int(os.environ.get("IDLE_TTL", "600"))
 QUEUE_MAX = int(os.environ.get("QUEUE_MAX", "4"))
 LINK_SIM = float(os.environ.get("DIARIZE_LINK_SIM", "0.5"))  # cosine similarity to reuse a session speaker
 SESSION_TTL = int(os.environ.get("DIARIZE_SESSION_TTL", "7200"))
+# decoded audio of all sessions together (16 kHz float: 230 MB/h) in the RAM tmpfs; over it the least recently used
+# sessions go (Fable #10: five 2-hour videos filled the 3 GB tmpfs = the memory limit)
+SESSIONS_MAX_S = float(os.environ.get("DIARIZE_SESSIONS_MAX_S", str(5 * 3600)))
 CONTEXT_S = float(os.environ.get("DIARIZE_CONTEXT_S", "60"))  # windows re-read this much of the previous one
 MIN_OVERLAP_S = 2.0  # shared speech needed to carry a speaker id over from the previous window
 MAX_UPLOAD = 1024 * 1024 * 1024
@@ -232,6 +235,9 @@ async def _diarize(s, file, session, offset, duration, num_speakers, min_speaker
         s = {"path": path, "audio_s": audio_s, "speakers": [], "turns": [], "used": time.time()}
         if session:
             _sessions[session] = s
+            while sum(x["audio_s"] for x in _sessions.values()) > SESSIONS_MAX_S and len(_sessions) > 1:
+                old = min((k for k in _sessions if k != session), key=lambda k: _sessions[k]["used"])
+                shutil.rmtree(os.path.dirname(_sessions.pop(old)["path"]), ignore_errors=True)
     elif s is None:
         raise HTTPException(422, "send a file (or a session that already has one)")
     s["used"] = time.time()

@@ -8,7 +8,7 @@ T=$(mktemp -d); chmod 777 "$T"
 docker run --rm -v "$T:/w" --entrypoint ffmpeg "$IMG" -v error -f lavfi -i "sine=frequency=220:duration=300" \
   -ar 16000 -ac 1 /w/long.wav
 docker rm -f diatest >/dev/null 2>&1 || true
-docker run -d --name diatest -e API_KEY=k -e QUEUE_MAX=1 -e DIARIZE_MAX_AUDIO_S=60 -p 127.0.0.1:18785:8000 \
+docker run -d --name diatest -e API_KEY=k -e QUEUE_MAX=1 -e DIARIZE_MAX_AUDIO_S=60 -e DIARIZE_SESSIONS_MAX_S=100 -p 127.0.0.1:18785:8000 \
   --tmpfs /tmp/diarize:uid=65534,gid=65534,size=1g -v "$CODE/app.py:/app/app.py:ro" "$IMG" >/dev/null
 trap 'docker rm -f diatest >/dev/null 2>&1; rm -rf "$T"' EXIT
 i=0; until curl -sf 127.0.0.1:18785/health >/dev/null; do i=$((i+1)); [ $i -lt 90 ] || exit 1; sleep 1; done
@@ -17,4 +17,11 @@ a=$(echo "$out" | python3 -c 'import json,sys;print(json.load(sys.stdin)["window
 python3 -c "import sys; sys.exit(0 if float('$a') <= 60.5 else 1)" || { echo "FAIL: decoded $a s (limit 60): $out"; exit 1; }
 left=$(docker exec diatest sh -c 'ls -A /tmp/diarize | wc -l')
 [ "$left" = 0 ] || { echo "FAIL: $left work folders left in /tmp/diarize"; exit 1; }
+# Fable #10: sessions together keep at most DIARIZE_SESSIONS_MAX_S of audio (100 s: one 60 s session at a time)
+for sid in a b c; do
+  curl -s -o /dev/null -H "Authorization: Bearer k" -F session=$sid -F duration=10 -F file=@"$T/long.wav" 127.0.0.1:18785/v1/diarize
+done
+n=$(curl -s 127.0.0.1:18785/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["sessions"])')
+dirs=$(docker exec diatest sh -c 'ls -A /tmp/diarize | wc -l')
+[ "$n" = 1 ] && [ "$dirs" = 1 ] || { echo "FAIL: $n sessions, $dirs folders kept (limit 100 s of audio)"; exit 1; }
 echo "DIARIZE LIMITS OK"
