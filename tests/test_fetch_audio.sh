@@ -10,6 +10,7 @@ cat > "$T/yt-dlp" <<'EOF'
 #!/bin/sh
 echo run >> /tmp/fake/runs
 for a in "$@"; do case "$a" in --version) echo 2099.1.1; exit 0 ;; esac; done
+[ -f /tmp/fake/slow ] && sleep 8                 # solving the JS challenge: no byte for a while
 ext=""; prev=""; for a in "$@"; do [ "$prev" = before_dl:%\(ext\)s ] && ext="$a"; prev="$a"; done
 [ -n "$ext" ] && echo m4a > "$ext"
 head -c 200000 /dev/zero                  # the first bytes of the audio ...
@@ -30,4 +31,16 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer k" -H 'C
   127.0.0.1:18784/v1/audio -d '{"url":"https://www.youtube.com/watch?v=bbbbbbbbbbb"}')
 [ "$code" = 429 ] || { echo "FAIL: audio after a bot check: $code (expected 429)"; exit 1; }
 [ "$(wc -l < "$T/runs")" = 1 ] || { echo "FAIL: yt-dlp started $(wc -l < "$T/runs") times (the rest must not start it)"; exit 1; }
+# Fable #11: clients that leave before the first audio byte free their slot (4 such were a 429 for ever)
+docker restart fetchtest >/dev/null
+i=0; until curl -sf 127.0.0.1:18784/health >/dev/null; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done
+touch "$T/slow"
+for n in 1 2 3 4 5; do
+  curl -s -m 2 -o /dev/null -H "Authorization: Bearer k" -H 'Content-Type: application/json' \
+    127.0.0.1:18784/v1/audio -d '{"url":"https://www.youtube.com/watch?v=ccccccccccc"}' || true
+done
+sleep 10
+busy=$(curl -s 127.0.0.1:18784/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["busy"])')
+[ "$busy" = 0 ] || { echo "FAIL: $busy slots still taken after the clients left"; exit 1; }
+echo "clients gone before the first byte free their slot ok"
 echo "FETCH AUDIO OK"

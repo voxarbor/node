@@ -12,6 +12,7 @@ Errors: 400 bad URL, 422 video unavailable/private, 429 {"error": "bot_check"} w
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -277,19 +278,32 @@ async def audio(request: Request) -> StreamingResponse:
             del errbuf[:-8192]
     errtask = asyncio.create_task(read_err())
 
-    async def cleanup() -> None:
-        if p.returncode is None:
-            p.kill()
-        await p.wait()
-        errtask.cancel()
-        shutil.rmtree(tmp, ignore_errors=True)
-        await slot.__aexit__(None, None, None)
+    cleaned = False
+
+    async def cleanup() -> None:  # once, from whichever path ends first (Fable #11)
+        nonlocal cleaned
+        if cleaned:
+            return
+        cleaned = True
+        try:  # the slot is freed whatever happens here: a yt-dlp already gone makes kill() raise
+            with contextlib.suppress(ProcessLookupError):
+                if p.returncode is None:
+                    p.kill()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(p.wait(), 10)
+            errtask.cancel()
+            shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            await slot.__aexit__(None, None, None)
 
     try:
         first = await asyncio.wait_for(p.stdout.read(65536), TIMEOUT)
     except asyncio.TimeoutError:
         await cleanup()
         raise HTTPException(504, {"error": "timeout", "detail": "no audio data from yt-dlp"})
+    except BaseException:  # the handler cancelled while waiting (client gone): free the slot, stop yt-dlp
+        await asyncio.shield(cleanup())
+        raise
     if not first:
         await p.wait()
         await asyncio.wait_for(errtask, 5)
@@ -314,7 +328,22 @@ async def audio(request: Request) -> StreamingResponse:
             await cleanup()
 
     media = {"m4a": "audio/mp4", "webm": "audio/webm", "mp3": "audio/mpeg", "opus": "audio/ogg"}.get(ext, "application/octet-stream")
-    return StreamingResponse(body(), media_type=media, headers={"X-Audio-Ext": ext})
+    return _Cleaned(body(), cleanup, media_type=media, headers={"X-Audio-Ext": ext})
+
+
+class _Cleaned(StreamingResponse):
+    """runs `cleanup` however the response ends: a client gone before the first chunk never runs body()'s
+    finally (Fable #11: four such kept every slot, the service answered 429 for ever)"""
+
+    def __init__(self, content, cleanup, **kw):
+        super().__init__(content, **kw)
+        self._cleanup = cleanup
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await asyncio.shield(self._cleanup())
 
 
 @app.exception_handler(HTTPException)
