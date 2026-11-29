@@ -245,7 +245,7 @@ async def enroll(http: aiohttp.ClientSession, node_id: str | None = None) -> dic
             log.info("enrolled as node %s; NODE_JOIN_CODE can be removed from .env", d["node_id"])
             return load(STATE)
         if r.status in (401, 410):
-            raise Retry(600, f"enroll refused ({r.status}): a new join code is needed")
+            raise Retry(600, f"enroll refused ({r.status}): a new join code is needed", unauthorized=True)
         if r.status == 429:
             raise Retry(retry_after(r.headers, 60), "enroll rate limited (429)")
         raise Retry(30, f"enroll failed ({r.status})")
@@ -670,8 +670,10 @@ async def main_loop() -> None:
                 delay, reason = 0.0, "closed"
             except Retry as r:
                 delay, reason = r.delay, r.reason
+                status["refused"] = r.unauthorized  # the coordinator said no to this node (token, code): a failed update
             except (OSError, asyncio.TimeoutError, aiohttp.ClientError, websockets.exceptions.WebSocketException) as exc:
                 delay, reason = 0.0, f"{type(exc).__name__}: {exc}"[:200]
+                status["refused"] = False  # the network or the coordinator is away: says nothing about this release
             if status.pop("welcomed", False) or time.monotonic() - started > 60:
                 backoff = 1.0  # the coordinator accepted us: reconnect quickly after a dropped link
             wait = delay or backoff

@@ -433,7 +433,9 @@ class Updater:
             return False, "not running: " + ",".join(missing)
         try:
             c = http_json(CONNECTOR, timeout=10)
-            if c.get("enabled") and not c.get("connected"):
+            # Fable #7: a coordinator or network outage right after the update says nothing about the release;
+            # only a refusal (revoked token, bad code) or a connector that does not run fails it
+            if c.get("enabled") and not c.get("connected") and c.get("refused", True):
                 return False, "connector not connected"
         except Exception as exc:  # noqa: BLE001
             return False, f"connector: {type(exc).__name__}"

@@ -102,6 +102,14 @@ caps["services"]["tts"] = {"available": True, "healthy": True}
 assert u.healthy("v9.9.9") == (True, None)
 print("#10 a required service that is down fails the update ok")
 
+# Fable #7: the coordinator away during the check is not a failed release; a refusal of this node is
+conn = {"enabled": True, "connected": False, "refused": False, "last_error": "ClientConnectorError: ..."}
+upd.http_json = lambda url, headers=None, timeout=15: caps if "capabilities" in url else dict(conn)
+assert u.healthy("v9.9.9") == (True, None), u.healthy("v9.9.9")
+conn["refused"] = True
+assert u.healthy("v9.9.9")[0] is False
+print("#7 a coordinator outage does not roll a good release back; a refusal does ok")
+
 # ---------- #43: the drain decides with fresh numbers in a later step ----------
 wish = {"version": "v9.9.9"}
 upd.desired = lambda: dict(wish)
