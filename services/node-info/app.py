@@ -5,6 +5,7 @@ Schema is versioned (`schema`); fields are only ever added. GET /health is open.
 from __future__ import annotations
 
 import glob
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -278,92 +279,97 @@ def resources(node: dict) -> dict:
             "cpu_free_cores": round(max(0.0, (node.get("cpu_cores") or 0) - (node.get("load_avg") or [0])[0]), 1)}
 
 
+def _probe(name: str, url: str, st: dict) -> dict:
+    """one service's entry; the services are probed in parallel, so a slow one does not add to the others (#86)"""
+    s = {"image": IMAGES[name] or None, "device": "cpu"}
+    try:
+        h = get(f"{url}/health", timeout=3)  # speaches wants the token even on /health
+        s.update(available=True, healthy=h.get("status", "ok") == "ok", loaded=h.get("loaded"),
+                 busy=h.get("busy"), queue_max=h.get("queue_max"))
+        s["device"] = DEVICES.get(name) or h.get("device") or "cpu"  # stt: speaches says nothing, so env
+        if name == "tts":
+            mi = h.get("model_info") or {}
+            s.update(engine="holos", model="HolosTTS (patriotyk/HolosTTS), PyTorch FP32"
+                     + (f", holos-tts {mi['holos_tts']}" if mi.get("holos_tts") else ""),
+                     model_revision=(mi.get("holos_revision") or "")[:12] or None,
+                     stress_model=(f"accentuk {mi.get('accentuk')} ({mi.get('accentuk_mode')})"
+                                   if mi.get("stress") == "accentuk" else mi.get("stress")),
+                     verbalizer=mi.get("verbalizer"))
+            s["features"] = h.get("features", [])
+            s["perf"] = h.get("perf")   # audio seconds synthesized per second of work, last hour
+            s.update(jobs=h.get("jobs"), **{k: v for k, v in st.get("tts", {}).items()})
+            try:  # lets a coordinator check cheaply that this node's stress lexicon matches its source
+                lex = get(f"{url}/v1/lexicon", timeout=5)["text"]
+                s["lexicon_sha256"] = hashlib.sha256(lex.encode("utf-8")).hexdigest()
+                s["lexicon_rules"] = sum(1 for l in lex.splitlines() if l.strip() and not l.strip().startswith("#"))
+            except Exception:
+                s["lexicon_sha256"] = None
+            try:  # custom (zero-shot) voices: the coordinator syncs them by sha256, like the lexicon
+                cv = get(f"{url}/v1/voices/custom", timeout=5)
+                s["voice_create"] = {"zero_shot": cv.get("zero_shot", True), "finetune": cv.get("finetune", False)}
+                s["custom_voices"] = {k: v.get("sha256") for k, v in cv.get("voices", {}).items()}
+                # which model each voice belongs to (holos); custom_voices keeps {id: sha256}
+                s["custom_voice_models"] = {k: v.get("model", "holos") for k, v in cv.get("voices", {}).items()}
+            except Exception:  # an older TTS image
+                s["voice_create"] = {"zero_shot": False, "finetune": False}
+                s["custom_voices"] = {}
+            s["endpoints"] = ["/v1/audio/speech", "/v1/audio/speech/stream", "/v1/jobs", "/v1/voices",
+                              "/v1/text/prepare", "/v1/text/phonemize", "/v1/warmup", "/v1/voices/encode",
+                              "/v1/voices/custom"]
+        elif name == "translate":
+            s["perf"] = h.get("perf")   # sentences translated per second of work, last hour
+            s.update(engine="opus", model="Helsinki-NLP Opus-MT tc-big (en-zle and other pairs -> uk), CTranslate2 int8",
+                     model_revision=f"opus-models-{h.get('opus_models_version')}" if h.get("opus_models_version") else None,
+                     punctuation_revision=(h.get("punctuation_revision") or "")[:12] or None)
+            if h.get("settings"):
+                s["settings"] = h["settings"]   # translate 0.4.7+: the JSON Schema of "settings"
+            s.update(opus_pairs=h.get("opus_pairs"), opus_models_version=h.get("opus_models_version"), fallback_model=h.get("fallback_model"),
+                     punctuation_model="1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase",
+                     **st.get("translate", {}))
+            s["endpoints"] = ["/v1/translate", "/v1/punctuate", "/v1/languages"]
+        elif name == "stt":
+            s.update(model=STT_MODEL, endpoints=["/v1/audio/transcriptions"], engine="faster-whisper (speaches)",
+                     model_revision=_stt_revision())
+            try:  # audit #46: the model the node is set to must really be installed in speaches
+                s["model_installed"] = STT_MODEL in [m.get("id") for m in get(f"{url}/v1/models", timeout=3).get("data", [])]
+            except Exception:  # noqa: BLE001  an older speaches or a slow answer: unknown, not missing
+                s["model_installed"] = None
+        elif name == "fetch":
+            s["features"] = h.get("features", [])   # "list": POST /fetch/v1/list (0.13.5+)
+            s["resting_s"] = h.get("resting_s")       # > 0: cooling down after a YouTube bot check
+            s.update(engine="yt-dlp", model="yt-dlp + deno (YouTube JS challenges)",
+                     model_revision=h.get("ytdlp_version"))
+            s.update(ytdlp_version=h.get("ytdlp_version"), deno_version=h.get("deno_version"),
+                     last_bot_check=h.get("last_bot_check"), last_ok=h.get("last_ok"),
+                     endpoints=["/v1/info", "/v1/subs", "/v1/audio", "/v1/list"])
+        elif name == "gen":
+            s.update({k: h.get(k) for k in ("remotion", "busy", "busy_reason", "paused", "running", "queued",
+                                            "bundles", "perf", "settings", "versions", "slots", "cores",
+                                            "cpu_free_cores", "lease_s_max")},
+                     engine="remotion", model=f"Remotion {h.get('remotion')} + Chrome Headless Shell",
+                     model_revision=h.get("remotion"), device=h.get("device") or "cpu",
+                     endpoints=["/v1/jobs", "/v1/files"])
+        elif name == "diarize":
+            s.update(engine=h.get("engine", "sherpa-onnx"), gender_model=h.get("gender_model", "tts-voices-0"),
+                     model=h.get("model") or "pyannote segmentation-3.0 + wespeaker_en_voxceleb_resnet34_LM (sherpa-onnx)",
+                     model_revision=h.get("model_revision"),
+                     sessions=h.get("sessions"), endpoints=["/v1/diarize"])
+        _last[name] = (time.time(), dict(s))
+    except Exception as exc:
+        seen = _last.get(name)
+        slow = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+        if seen and slow and time.time() - seen[0] < STALE_S:
+            # /health was slow (a busy worker), not gone: keep the last known state, marked as stale
+            s = dict(seen[1], stale=True, stale_s=round(time.time() - seen[0]), error=type(exc).__name__)
+        else:
+            s.update(available=False, healthy=False, error=type(exc).__name__)
+    return s
+
+
 def capabilities() -> dict:
-    services, st = {}, static_info()
-    for name, url in SERVICES.items():
-        s = {"image": IMAGES[name] or None, "device": "cpu"}
-        try:
-            h = get(f"{url}/health", timeout=3)  # speaches wants the token even on /health
-            s.update(available=True, healthy=h.get("status", "ok") == "ok", loaded=h.get("loaded"),
-                     busy=h.get("busy"), queue_max=h.get("queue_max"))
-            s["device"] = DEVICES.get(name) or h.get("device") or "cpu"  # stt: speaches says nothing, so env
-            if name == "tts":
-                mi = h.get("model_info") or {}
-                s.update(engine="holos", model="HolosTTS (patriotyk/HolosTTS), PyTorch FP32"
-                         + (f", holos-tts {mi['holos_tts']}" if mi.get("holos_tts") else ""),
-                         model_revision=(mi.get("holos_revision") or "")[:12] or None,
-                         stress_model=(f"accentuk {mi.get('accentuk')} ({mi.get('accentuk_mode')})"
-                                       if mi.get("stress") == "accentuk" else mi.get("stress")),
-                         verbalizer=mi.get("verbalizer"))
-                s["features"] = h.get("features", [])
-                s["perf"] = h.get("perf")   # audio seconds synthesized per second of work, last hour
-                s.update(jobs=h.get("jobs"), **{k: v for k, v in st.get("tts", {}).items()})
-                try:  # lets a coordinator check cheaply that this node's stress lexicon matches its source
-                    lex = get(f"{url}/v1/lexicon", timeout=5)["text"]
-                    s["lexicon_sha256"] = hashlib.sha256(lex.encode("utf-8")).hexdigest()
-                    s["lexicon_rules"] = sum(1 for l in lex.splitlines() if l.strip() and not l.strip().startswith("#"))
-                except Exception:
-                    s["lexicon_sha256"] = None
-                try:  # custom (zero-shot) voices: the coordinator syncs them by sha256, like the lexicon
-                    cv = get(f"{url}/v1/voices/custom", timeout=5)
-                    s["voice_create"] = {"zero_shot": cv.get("zero_shot", True), "finetune": cv.get("finetune", False)}
-                    s["custom_voices"] = {k: v.get("sha256") for k, v in cv.get("voices", {}).items()}
-                    # which model each voice belongs to (holos); custom_voices keeps {id: sha256}
-                    s["custom_voice_models"] = {k: v.get("model", "holos") for k, v in cv.get("voices", {}).items()}
-                except Exception:  # an older TTS image
-                    s["voice_create"] = {"zero_shot": False, "finetune": False}
-                    s["custom_voices"] = {}
-                s["endpoints"] = ["/v1/audio/speech", "/v1/audio/speech/stream", "/v1/jobs", "/v1/voices",
-                                  "/v1/text/prepare", "/v1/text/phonemize", "/v1/warmup", "/v1/voices/encode",
-                                  "/v1/voices/custom"]
-            elif name == "translate":
-                s["perf"] = h.get("perf")   # sentences translated per second of work, last hour
-                s.update(engine="opus", model="Helsinki-NLP Opus-MT tc-big (en-zle and other pairs -> uk), CTranslate2 int8",
-                         model_revision=f"opus-models-{h.get('opus_models_version')}" if h.get("opus_models_version") else None,
-                         punctuation_revision=(h.get("punctuation_revision") or "")[:12] or None)
-                if h.get("settings"):
-                    s["settings"] = h["settings"]   # translate 0.4.7+: the JSON Schema of "settings"
-                s.update(opus_pairs=h.get("opus_pairs"), opus_models_version=h.get("opus_models_version"), fallback_model=h.get("fallback_model"),
-                         punctuation_model="1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase",
-                         **st.get("translate", {}))
-                s["endpoints"] = ["/v1/translate", "/v1/punctuate", "/v1/languages"]
-            elif name == "stt":
-                s.update(model=STT_MODEL, endpoints=["/v1/audio/transcriptions"], engine="faster-whisper (speaches)",
-                         model_revision=_stt_revision())
-                try:  # audit #46: the model the node is set to must really be installed in speaches
-                    s["model_installed"] = STT_MODEL in [m.get("id") for m in get(f"{url}/v1/models", timeout=3).get("data", [])]
-                except Exception:  # noqa: BLE001  an older speaches or a slow answer: unknown, not missing
-                    s["model_installed"] = None
-            elif name == "fetch":
-                s["features"] = h.get("features", [])   # "list": POST /fetch/v1/list (0.13.5+)
-                s["resting_s"] = h.get("resting_s")       # > 0: cooling down after a YouTube bot check
-                s.update(engine="yt-dlp", model="yt-dlp + deno (YouTube JS challenges)",
-                         model_revision=h.get("ytdlp_version"))
-                s.update(ytdlp_version=h.get("ytdlp_version"), deno_version=h.get("deno_version"),
-                         last_bot_check=h.get("last_bot_check"), last_ok=h.get("last_ok"),
-                         endpoints=["/v1/info", "/v1/subs", "/v1/audio", "/v1/list"])
-            elif name == "gen":
-                s.update({k: h.get(k) for k in ("remotion", "busy", "busy_reason", "paused", "running", "queued",
-                                                "bundles", "perf", "settings", "versions", "slots", "cores",
-                                                "cpu_free_cores")},
-                         engine="remotion", model=f"Remotion {h.get('remotion')} + Chrome Headless Shell",
-                         model_revision=h.get("remotion"), device=h.get("device") or "cpu",
-                         endpoints=["/v1/jobs", "/v1/files"])
-            elif name == "diarize":
-                s.update(engine=h.get("engine", "sherpa-onnx"), gender_model=h.get("gender_model", "tts-voices-0"),
-                         model=h.get("model") or "pyannote segmentation-3.0 + wespeaker_en_voxceleb_resnet34_LM (sherpa-onnx)",
-                         model_revision=h.get("model_revision"),
-                         sessions=h.get("sessions"), endpoints=["/v1/diarize"])
-            _last[name] = (time.time(), dict(s))
-        except Exception as exc:
-            seen = _last.get(name)
-            slow = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
-            if seen and slow and time.time() - seen[0] < STALE_S:
-                # /health was slow (a busy worker), not gone: keep the last known state, marked as stale
-                s = dict(seen[1], stale=True, stale_s=round(time.time() - seen[0]), error=type(exc).__name__)
-            else:
-                s.update(available=False, healthy=False, error=type(exc).__name__)
-        services[name] = s
+    st = static_info()
+    with concurrent.futures.ThreadPoolExecutor(len(SERVICES)) as ex:
+        services = dict(zip(SERVICES, ex.map(lambda kv: _probe(*kv, st), SERVICES.items())))
     node = host()
     try:  # STT speed is measured by the connector on the coordinator's real requests
         services.get("stt", {})["perf"] = get(os.environ.get("CONNECTOR_URL", "http://connector:8000") + "/health",

@@ -30,4 +30,26 @@ assert w["id"] == "whisper-small" and w["revision"] == "Systran/faster-whisper-s
 assert [x for x in ni.models({"stt": dict(stt, model_installed=False)}) if x["kind"] == "stt"][0]["available"] is False
 assert [x for x in ni.models({"stt": dict(stt, model_installed=None)}) if x["kind"] == "stt"][0]["available"] is True
 print("#46 stt model = the node's own STT_MODEL, not offered when speaches lacks it ok")
+# #38 through the real probe: gen /health -> services.gen -> models[remotion].lease_s_max (models() alone hid it)
+ni.get = lambda url, auth=True, timeout=5: dict(gen, status="ok", lease_s_max=86400)
+e = ni._probe("gen", "http://gen:8000", {}) if hasattr(ni, "_probe") else {}
+assert e.get("lease_s_max") == 86400, e
+assert {x["id"]: x for x in ni.models({"gen": e})}["remotion"]["lease_s_max"] == 86400
+print("#38 lease_s_max from gen /health reaches models[] ok")
+# audit #86: services are probed in parallel: three that each answer in 2 s take about 2 s, not 6
+import time as _t
+ni.static_info = lambda: {}
+ni.SERVICES = {"tts": "http://a", "translate": "http://b", "diarize": "http://c"}
+ni.IMAGES = {k: "" for k in ni.SERVICES}
+def slow_get(url, auth=True, timeout=5):
+    _t.sleep(2)
+    raise TimeoutError
+ni.get, ni.host = slow_get, lambda: {}
+t0 = _t.time()
+try:
+    ni.capabilities()
+except Exception:  # noqa: BLE001  the rest of the answer needs real services; only the time matters here
+    pass
+assert _t.time() - t0 < 4.5, f"services probed one after another: {_t.time() - t0:.1f} s"
+print("#86 services probed in parallel ok")
 print("NODE INFO OK")
