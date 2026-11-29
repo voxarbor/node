@@ -121,11 +121,11 @@ def host() -> dict:
         out["gpu_vendor"] = "none"
     if shutil.which("nvidia-smi"):  # node-info sees the GPU only with compose.gpu.yaml
         try:
-            line = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,utilization.gpu",
+            line = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,utilization.gpu,driver_version",
                                    "--format=csv,noheader,nounits"], capture_output=True, text=True,
                                   timeout=5).stdout.strip().splitlines()[0]
-            name, total, used, util = [x.strip() for x in line.split(",")]
-            out.update(gpu=True, gpu_vendor="nvidia", gpu_name=name, vram_gb=round(float(total) / 1024, 1),
+            name, total, used, util, drv = [x.strip() for x in line.split(",")]
+            out.update(gpu=True, gpu_vendor="nvidia", gpu_name=name, gpu_driver=drv, vram_gb=round(float(total) / 1024, 1),
                        vram_used_gb=round(float(used) / 1024, 1), gpu_util_pct=int(float(util)))
         except Exception:
             pass

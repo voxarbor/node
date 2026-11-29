@@ -28,6 +28,8 @@ man = {
     "images": {r: digest(r) for r in refs if r not in opus},
     "opus_image": {"ref": opus[0], "digest_ref": digest(opus[0])} if opus else None,
     "min_updater": "0.1.0",
+    # GPU images built on CUDA 13.x need this NVIDIA driver at least (updater 0.6.3+ refuses the release below it)
+    "gpu_min_driver": (re.search(r'x-gpu-min-driver: *"([\d.]+)"', open("compose.gpu.yaml").read()) or [None, None])[1],
 }
 bad = [r for r in man["images"] if f":{tag}" not in r and "/node-" in r]
 if bad:

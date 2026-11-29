@@ -161,6 +161,27 @@ u.step()
 assert applied == ["v9.9.9"], applied
 print("#16 drain waits for a rendering part; a queue or unfetched file only the viewers' drain time ok")
 
+# ---------- GPU driver: a release whose GPU images need a newer driver waits with a reason, then goes on ----------
+states = []
+u.st = type("S", (), {"set": lambda self, **kw: (states.append(kw), self.d.update(kw)), "d": {}})()
+u.p.files = ["/node/compose.yaml", "/node/compose.gpu.yaml"]
+u.prepared, u.pulled, u.drain_since = {"v9.9.9": {"files": {}, "gpu_min_driver": "580"}}, set(), None
+pulled = []
+u.pull = lambda tag, man, may_run: pulled.append(tag) or True
+upd.busy_streams, upd.tts_idle = (lambda: 0), (lambda: True)
+upd.driver_version = lambda: "570.86.15"
+applied.clear()
+u.step()
+assert not pulled and u.st.d.get("blocked") == "gpu_driver" and "580" in u.st.d.get("error", ""), u.st.d
+assert u.st.d.get("state") == "available", u.st.d
+upd.driver_version = lambda: "596.36"
+u.step()
+assert pulled == ["v9.9.9"] and not u.st.d.get("blocked") and not u.st.d.get("error"), (pulled, u.st.d)
+u.p.files = ["/node/compose.yaml"]           # a CPU node is never held by the GPU driver
+assert upd.driver_too_old("570.86.15", "580") and not upd.driver_too_old("580.65.06", "580")
+assert not upd.driver_too_old(None, "580") and not upd.driver_too_old("596.36", None)
+print("GPU driver older than the release needs: the update waits with a reason, then goes on ok")
+
 # ---------- #9: an update cut off mid-way (SIGTERM, power) is rolled back at the next start ----------
 wd2 = tempfile.mkdtemp()
 env2 = os.path.join(wd2, ".env")

@@ -184,7 +184,7 @@ class Status:
         self.save()
 
     def set(self, **kw):
-        public = ("mode", "state", "desired", "available", "error", "last_update", "warnings", "draining_since")
+        public = ("mode", "state", "desired", "available", "error", "last_update", "warnings", "draining_since", "blocked")
         if any(self.d.get(k) != v for k, v in kw.items() if k in public):
             self.d["seq"] += 1
         self.d.update(kw)
@@ -314,6 +314,22 @@ def gen_busy():
     except Exception:  # noqa: BLE001
         return False, False  # gen off or not running: nothing to wait for
     return bool(h.get("running")), bool(h.get("queued") or h.get("unfetched"))
+
+
+def driver_version():
+    """the NVIDIA driver of this node as node-info sees it (nvidia-smi under compose.gpu.yaml), or None"""
+    try:
+        caps = http_json(f"{GATEWAY}/capabilities", {"Authorization": f"Bearer {TOKEN}"}, timeout=20)
+    except Exception:  # noqa: BLE001
+        return None
+    return ((caps.get("node") or {}).get("gpu_driver")) or None
+
+
+def driver_too_old(have, need):
+    """'570.86.15' < '580' -> True; unknown versions are not judged"""
+    def num(v):
+        return [int(x) for x in re.findall(r"\d+", str(v))[:3]]
+    return bool(have and need and num(have) < num(need))
 
 
 def desired():
@@ -653,6 +669,18 @@ class Updater:
             self.st.set(state="downloading")
             self.prepared[tag] = fetch_release(tag, os.path.join(self.cache, tag))
         man = self.prepared[tag]
+        # a release whose GPU images need a newer NVIDIA driver (e.g. CUDA 13.2: >= 580) is not installed on a GPU node
+        # with an older one: it waits with a clear message instead of starting containers that cannot use the GPU
+        need = man.get("gpu_min_driver")
+        if need and any(os.path.basename(f) == "compose.gpu.yaml" for f in self.p.files):
+            have = driver_version()
+            if driver_too_old(have, need):  # "available" as before (the coordinator knows it) + why it waits
+                self.st.set(state="available", blocked="gpu_driver",
+                            error=f"{tag} needs NVIDIA driver {need} or newer for its GPU images (CUDA 13.2); this node "
+                                  f"has {have}: update the driver, the update then goes on by itself")
+                return
+        if self.st.d.get("blocked"):
+            self.st.set(blocked=None, error=None)
         if tag not in self.pulled:
             # downloads never compete with live work: only while no stream runs (gentle: only in the idle window)
             ok_now = in_window if GENTLE else streams == 0
