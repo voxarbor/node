@@ -265,6 +265,7 @@ class Stream:
         self.task: asyncio.Task | None = None
         self.closed = False
         self.idle = False
+        self.deadline = False  # the request came with deadline_ms
         self.last = time.monotonic()
         self.viewer = False   # work for viewers (stt, tts, translate, diarize, fetch): what "busy" means for gen and
                               # the updater's drain; the coordinator's /gen jobs and /capabilities are not
@@ -370,7 +371,8 @@ class Link:
             elif t == "cancel":
                 s = self.streams.get(f.get("id"))
                 if s and s.task:
-                    s.task.cancel()
+                    self.fail(s, "cancelled", "cancelled")  # leaves the stream count now: a req in the same read
+                    s.task.cancel()                          # turn must not see it (Fable #5)
             elif t == "window":
                 s = self.streams.get(f.get("id"))
                 if s and isinstance(f.get("bytes"), int) and f["bytes"] > 0:
@@ -415,6 +417,7 @@ class Link:
         status["streams"] = len(self.streams)
         method, path = str(f.get("method", "")).upper(), str(f.get("path", ""))
         s.viewer = path.startswith(VIEWER_PATHS)
+        s.deadline = isinstance(f.get("deadline_ms"), (int, float)) and f["deadline_ms"] > 0
         if len(self.streams) > self.max_streams:
             return self.fail(s, "too_many_streams", f"more than {self.max_streams} streams")
         if (updater_brief() or {}).get("state") == "draining" and not drain_ok(method, path):
@@ -538,7 +541,8 @@ class Link:
                     ping["updater"] = upd
                 self.send_json(ping)
             for s in list(self.streams.values()):
-                if now - s.last > IDLE_S and s.task and not s.idle:
+                # a request with deadline_ms is bounded by it (diarize: 30 min); the idle rule is for the rest (Fable #6)
+                if now - s.last > IDLE_S and s.task and not s.idle and not s.deadline:
                     s.idle = True
                     s.task.cancel()
             for s in list(self.streams.values()):  # a stream whose request task ended without closing it
