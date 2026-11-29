@@ -9,7 +9,7 @@ name: images
 on:
   push:
     branches: [main]
-    paths: ["services/base-av/**", "services/base-torch/**", "services/tts/**", "services/translate/**", "services/diarize/**", "services/node-info/**", "services/fetch/**", "services/gen/**", "services/connector/**", "services/updater/**", "VERSION", ".github/workflows/images.yml"]
+    paths: ["services/base-av/**", "services/base-torch/**", "services/stt/**", "services/tts/**", "services/translate/**", "services/diarize/**", "services/node-info/**", "services/fetch/**", "services/gen/**", "services/connector/**", "services/updater/**", "VERSION", ".github/workflows/images.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,10 +33,12 @@ jobs:
           lbl="--label org.opencontainers.image.source=https://github.com/voxarbor/node"
           if changed base-av "$av"; then
             docker buildx build --push $lbl -t "$av" services/base-av; fi
+          # torch 2.15 on CPU; CUDA 12.8 wheels exist only up to 2.11 (2.15 needs cu132 and a newer driver on GPU nodes)
           for v in cpu cu128; do
-            t=ghcr.io/voxarbor/node-base-torch:2.11.0-$v-$tv
+            tver=2.15.0; [ $v = cu128 ] && tver=2.11.0
+            t=ghcr.io/voxarbor/node-base-torch:$tver-$v-$tv
             if changed base-torch "$t" || changed base-av "$av"; then
-              docker buildx build --push $lbl --build-arg BASE_AV="$av" --build-arg TORCH_VARIANT=$v -t "$t" services/base-torch; fi
+              docker buildx build --push $lbl --build-arg BASE_AV="$av" --build-arg TORCH_VARIANT=$v --build-arg TORCH_VERSION=$tver -t "$t" services/base-torch; fi
           done
   build:
     needs: base
@@ -45,7 +47,7 @@ jobs:
       fail-fast: false
       matrix:
         include:  # image = what is pushed (node-<image>); args = extra build args
-          - { service: tts, image: tts, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.11.0-cpu-1" }
+          - { service: tts, image: tts, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cpu-1" }
           - { service: tts, image: tts-cuda, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.11.0-cu128-1" }   # GPU nodes
           - { service: translate, image: translate, args: "" }
           - { service: stt, image: stt, args: "BASE_IMAGE=ghcr.io/speaches-ai/speaches:0.8.3-cpu" }   # speaches + patch.py
