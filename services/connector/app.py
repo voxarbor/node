@@ -382,8 +382,8 @@ class Link:
                     on_update(f["update"])
             elif t == "update":
                 on_update(f)
-            elif t == "caps_get":
-                await self.send_caps(force=True)
+            elif t == "caps_get":  # a task: the reader must not wait up to 15 s for the local gateway (audit #59)
+                self.caps_task = asyncio.create_task(self.send_caps(force=True))
             elif t == "rotate_token" and isinstance(f.get("node_token"), str) and f["node_token"]:
                 self.state = {**self.state, "node_token": f["node_token"], "rotated": time.time()}
                 save(STATE, self.state)
