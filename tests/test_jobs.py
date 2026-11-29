@@ -97,6 +97,16 @@ async def main():
     J2.start()                       # the service starts again
     assert jid not in J2.meta and not os.path.exists(J2._dir(jid)), J2.meta.get(jid)
     print("#45 delete survives a restart ok")
+    # audit #104: both TTS models have no settings; an empty dict passes, any key is a 422
+    import app
+    from fastapi import HTTPException
+    app._check_settings("holos", None); app._check_settings("holos", {})
+    try:
+        app._check_settings("styletts2", {"speed": 1})
+        raise AssertionError("a setting was accepted")
+    except HTTPException as exc:
+        assert exc.status_code == 422 and "settings.speed" in exc.detail, exc.detail
+    print("#104 settings: none accepted, 422 for any key ok")
     print("JOBS OK")
 
 

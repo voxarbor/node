@@ -174,15 +174,6 @@ def pause_len(ch: str) -> int:
     return (ord(ch) - 0xE000) * 10
 
 
-def show_pauses(text: str) -> str:
-    """Private pause characters back to the markup, for text shown to people (prepare)."""
-    return _PAUSE_CHAR.sub(lambda m: " {пауза %s} " % f"{pause_len(m.group(0)) / 1000:g}", text).replace("  ", " ")
-
-
-def strip_pauses(text: str) -> str:
-    return re.sub(r"\s{2,}", " ", _PAUSE_CHAR.sub(" ", text)).strip()
-
-
 def normalize(text: str) -> str:
     """Unicode fixes for text copied from PDFs: composed letters, й written as і/и + breve, soft hyphens; the pause
     markup becomes its private character (above). Private-use characters already in the text are dropped."""

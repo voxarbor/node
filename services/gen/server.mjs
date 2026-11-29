@@ -145,7 +145,6 @@ async function evict(needBytes) {
   const items = [];
   for (const sha of cachedBundles()) {
     const m = readJSON(path.join(BUNDLES, sha, "meta.json"));
-    if (running && running.bundle === sha) continue;
     items.push({ sha, bytes: m?.bytes || 0, used: m?.used || 0 });
   }
   let total = items.reduce((s, i) => s + i.bytes, 0);

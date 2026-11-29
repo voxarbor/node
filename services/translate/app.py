@@ -206,7 +206,7 @@ async def punctuate(req: PunctuateRequest, request: Request) -> dict:
 @app.post("/v1/translate", dependencies=[Depends(auth)])
 @app.post("/translate", dependencies=[Depends(auth)], include_in_schema=False)
 async def translate(req: TranslateRequest, request: Request) -> dict:
-    _settings(req.settings)  # before any work: a bad setting is a 422 at once
+    st = _settings(req.settings)  # before any work: a bad setting is a 422 at once
     started = time.monotonic()
     if req.punctuate:
         if req.segments is not None:
@@ -232,7 +232,6 @@ async def translate(req: TranslateRequest, request: Request) -> dict:
     else:
         try:
             t0 = time.monotonic()
-            st = _settings(req.settings)
             translated, model = await _run(worker.translate, sentences, source, target,
                                             st.get("beam_size", req.beam_size), st.get("max_length", worker.MAX_TOKENS),
                                             st.get("repetition_penalty", 1.1), request=request)

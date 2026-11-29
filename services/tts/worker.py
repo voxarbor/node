@@ -74,7 +74,6 @@ def voice_names(engine: str = "styletts2") -> list[str]:
 # Custom Holos voices (zero-shot, from a reference recording): one JSON file per voice {id, name, gender, vector[256],
 # sha256, consent_ref, created}; installed by the coordinator with PUT /v1/voices/custom/{id}. Requests use "custom:<id>".
 CUSTOM_DIR = os.environ.get("TTS_CUSTOM_VOICES", "/cache/custom-voices")
-VECTOR_DIM = 256
 
 
 def custom_voices() -> dict[str, dict]:
@@ -394,13 +393,8 @@ def _holos():
     return _holos_model
 
 
-class Unavailable(Exception):
-    """a backend service does not answer: the API maps it to 503"""
-
-
 def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms: int,
-               do_verbalize: bool, engine: str = "styletts2", use_lexicon: bool = True,
-               settings: dict | None = None) -> tuple[bytes, dict]:
+               do_verbalize: bool, engine: str = "styletts2", use_lexicon: bool = True) -> tuple[bytes, dict]:
     """Returns (float32 mono PCM at 24 kHz as bytes, info)."""
     import numpy as np
     from ipa_uk import ipa

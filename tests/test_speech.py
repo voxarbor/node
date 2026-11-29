@@ -146,8 +146,8 @@ print("english names ok")
 
 # Explicit pauses "{пауза N}" (0.10.1): private characters inside, cut into segments, never in captions or spoken
 t = speech.normalize("Раз {пауза 1,5} два {pause 0.3с} три {пауза 9} чотири {пауза 0.01}.")
-assert speech.show_pauses(t).split() == "Раз {пауза 1.5} два {пауза 0.3} три {пауза 5} чотири {пауза 0.1} .".split(), speech.show_pauses(t)
-assert "{" not in speech.strip_pauses(t) and speech.strip_pauses(t).startswith("Раз два"), speech.strip_pauses(t)
+assert [speech.pause_len(c) for c in speech._PAUSE_CHAR.findall(t)] == [1500, 300, 5000, 100], t
+assert "{" not in t and speech._PAUSE_CHAR.sub("", t).split() == "Раз два три чотири .".split(), t
 segs, _ = speech.plan("Перше речення. {пауза 2} Друге речення.\n\nНовий абзац {пауза 0,5} кінець.")
 assert [(s["text"], s["pause_after_ms"]) for s in segs] == [("Перше речення.", 2000), ("Друге речення.", 550),
                                                             ("Новий абзац", 500), ("кінець.", 0)], segs
@@ -155,7 +155,7 @@ assert segs[2]["spoken"] == "Новий абзац,", segs[2]  # cut mid-sentenc
 assert not any(ch in s["text"] + s["spoken"] for s in segs for ch in "{}"), segs
 assert speech.plan("Без пауз. Зовсім.")[0] == [{"text": "Без пауз. Зовсім.", "pause_after_ms": 0, "spoken": "Без пауз. Зовсім."}]
 text, _ = speech.prepare_text("Зачекайте {пауза 1} і слухайте.")
-assert speech.show_pauses(text).split() == "Зачекайте {пауза 1} і слухайте.".split(), text
+assert [speech.pause_len(c) for c in speech._PAUSE_CHAR.findall(text)] == [1000] and "{" not in text, text
 print("pauses ok")
 
 # A word already marked with "+"/"++" keeps exactly that mark, also next to the same word unmarked or marked

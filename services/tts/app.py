@@ -90,8 +90,6 @@ async def run(fn, *args, request: Request | None = None):
                 waiter.add_done_callback(lambda f: f.cancelled() or f.exception())  # its Cancelled is expected
                 raise HTTPException(499, "client disconnected")
         return await waiter
-    except worker.Unavailable as exc:  # a backend service restarting or down
-        raise HTTPException(503, str(exc)) from None
     finally:
         _busy -= 1
         _last_used = time.monotonic()
@@ -194,28 +192,10 @@ def _validate(req: SpeechRequest, max_chars: int = MAX_CHARS, formats=FORMATS) -
     return text, engine, model, voice
 
 
-def model_settings(engine: str) -> dict:
-    """JSON Schema of the settings a model accepts (published in /capabilities models)"""
-    return {"type": "object", "properties": {},
-                                                                 "additionalProperties": False}
-
-
 def _check_settings(engine: str, settings: dict | None) -> None:
-    """settings against the model's schema: known keys only, types and ranges"""
-    props = model_settings(engine)["properties"]
-    for k, v in (settings or {}).items():
-        spec = props.get(k)
-        if spec is None:
-            raise HTTPException(422, f"settings.{k}: not a setting of model {engine} ({sorted(props) or 'none'})")
-        kind = spec["type"]
-        ok = (isinstance(v, int) and not isinstance(v, bool)) if kind == "integer" else \
-             (isinstance(v, (int, float)) and not isinstance(v, bool)) if kind == "number" else isinstance(v, str)
-        if not ok:
-            raise HTTPException(422, f"settings.{k}: {kind} expected")
-        if kind != "string" and not (spec.get("minimum", v) <= v <= spec.get("maximum", v)):
-            raise HTTPException(422, f"settings.{k}: {spec.get('minimum')}..{spec.get('maximum')}")
-        if kind == "string" and len(v) > spec.get("maxLength", 10 ** 6):
-            raise HTTPException(422, f"settings.{k}: at most {spec['maxLength']} characters")
+    """both TTS models have no settings yet (empty schema in /capabilities): any key is a 422"""
+    for k in settings or {}:
+        raise HTTPException(422, f"settings.{k}: not a setting of model {engine} (none)")
 
 
 def _aside_voice(req: SpeechRequest, engine: str, voice: str | None) -> str | None:
@@ -263,7 +243,7 @@ async def _synth_one(spoken: str, p: dict, request: Request | None = None):
         try:
             t0 = time.monotonic()
             out = await run(worker.synthesize, spoken, p["voice"], p["speed"], p["model"], p["pause_ms"],
-                            p["verbalize"], p["engine"], p.get("lexicon", True), p.get("settings"), request=request)
+                            p["verbalize"], p["engine"], p.get("lexicon", True), request=request)
             PERF.add(len(out[0]) / 4 / worker.SAMPLE_RATE, time.monotonic() - t0)
             return out
         except HTTPException as exc:
@@ -570,8 +550,7 @@ async def speech(req: SpeechRequest, request: Request) -> Response:
         else:
             t1 = time.monotonic()
             pcm, _ = await run(worker.synthesize, text, voice, speed, model, req.pause_ms, req.verbalize, engine,
-                               req.lexicon, req.settings,
-                               request=request)
+                               req.lexicon, request=request)
             PERF.add(len(pcm) / 4 / worker.SAMPLE_RATE, time.monotonic() - t1)
         return pcm
 
