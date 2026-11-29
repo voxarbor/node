@@ -18,4 +18,10 @@ echo "$h" | grep -qi "^x-error-code: pair_unavailable" || { echo "FAIL: no X-Err
 h=$(curl -s -D - -o /dev/null -H "Authorization: Bearer k" -H 'Content-Type: application/json' 127.0.0.1:18783/v1/translate \
      -d '{"segments":["x"],"source":"en","target":"uk","settings":{"beam_size":99}}')
 echo "$h" | grep -qi "x-error-code" && { echo "FAIL: a bad request is marked pair_unavailable"; exit 1; }
+# audit #65: one segment over the model's 400 tokens is translated to its end, not cut off
+long=$(python3 -c 'print(" ".join(f"then the box number {i} went to the red house" for i in range(1, 81)))')
+out=$(curl -s -H "Authorization: Bearer k" -H 'Content-Type: application/json' 127.0.0.1:18783/v1/translate \
+     -d "{\"segments\":[\"$long\"],\"source\":\"en\",\"target\":\"uk\"}")
+echo "$out" | grep -q "80" || { echo "FAIL: the end of a long segment is lost: ...$(echo "$out" | tail -c 300)"; exit 1; }
+echo "long segment translated to its end ok"
 echo "PAIR OK"

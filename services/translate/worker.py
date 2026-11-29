@@ -59,7 +59,7 @@ def _get(name: str):
 
         path = f"{OPUS_DIR}/{name[5:]}"
         src, tgt = spm.SentencePieceProcessor(f"{path}/source.spm"), spm.SentencePieceProcessor(f"{path}/target.spm")
-        encode = lambda text: [">>ukr<<"] + src.encode(text, out_type=str)[:MAX_TOKENS] + ["</s>"]
+        tokens = lambda text: src.encode(text, out_type=str)
         decode = lambda tokens: tgt.decode(tokens)
     else:
         from huggingface_hub import snapshot_download
@@ -72,9 +72,9 @@ def _get(name: str):
         except Exception:
             path = snapshot_download(repo, **kw)
         tok = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
-        encode = lambda text: tok.encode(text, add_special_tokens=False).tokens[:MAX_TOKENS] + ["</s>"]
+        tokens = lambda text: tok.encode(text, add_special_tokens=False).tokens
         decode = lambda tokens: tok.decode([tok.token_to_id(t) for t in tokens], skip_special_tokens=True)
-    _models[name] = (ctranslate2.Translator(path, device="cpu", compute_type="int8", intra_threads=THREADS), encode, decode)
+    _models[name] = (ctranslate2.Translator(path, device="cpu", compute_type="int8", intra_threads=THREADS), tokens, decode)
     while len(_models) > MAX_LOADED:
         _models.popitem(last=False)
     return _models[name]
@@ -135,9 +135,37 @@ def translate(texts: list[str], source: str, target: str, beam_size: int, max_le
               repetition_penalty: float = 1.1) -> tuple[list[str], str]:
     """texts: non-empty sentences/segments, all in `source` (NLLB code). Returns (translations, model name)."""
     name = route(source, target)
-    tr, encode, decode = _get(name)
+    tr, tokens, decode = _get(name)
     opus = name.startswith("opus:")
-    batch = [encode(t) if opus else [source] + encode(t) for t in texts]
+    # audit #65: the model reads at most MAX_TOKENS; a longer segment is translated in word-bounded pieces that are
+    # joined again (its end used to be cut off silently)
+    pieces, owner = [], []
+    for i, t in enumerate(texts):
+        for p in _pieces(t, lambda x: len(tokens(x))):
+            pieces.append(p); owner.append(i)
+    parts, name = _translate(pieces, source, target, beam_size, max_length, repetition_penalty, name, tr, tokens, decode)
+    out = [""] * len(texts)
+    for i, p in zip(owner, parts):
+        out[i] = f"{out[i]} {p}".strip()
+    return out, name
+
+
+def _pieces(text: str, ntok, limit: int = MAX_TOKENS - 8) -> list[str]:
+    if ntok(text) <= limit:
+        return [text]
+    out, cur, n = [], [], 0
+    for w in text.split():
+        k = ntok(w)
+        if cur and n + k > limit:
+            out.append(" ".join(cur)); cur, n = [], 0
+        cur.append(w); n += k
+    return out + [" ".join(cur)] if cur else out
+
+
+def _translate(texts, source, target, beam_size, max_length, repetition_penalty, name, tr, tokens, decode):
+    opus = name.startswith("opus:")
+    encode = lambda t: ([">>ukr<<"] if opus else [source]) + tokens(t)[:MAX_TOKENS] + ["</s>"]
+    batch = [encode(t) for t in texts]
     results = tr.translate_batch(batch, target_prefix=None if opus else [[target]] * len(batch), beam_size=beam_size,
                                  max_decoding_length=max_length, max_batch_size=16,
                                  repetition_penalty=repetition_penalty)
