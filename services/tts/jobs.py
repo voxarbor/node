@@ -22,6 +22,11 @@ KEEP_DAYS = float(os.environ.get("TTS_JOBS_KEEP_DAYS", "30"))
 MAX_BYTES = float(os.environ.get("TTS_JOBS_MAX_GB", "5")) * 1024 ** 3
 SEG_KEEP_S = 3600
 FINAL = ("done", "error", "canceled")
+QUEUE_MAX_CHARS = int(os.environ.get("TTS_JOBS_QUEUE_MAX_CHARS", "600000"))  # queued + running text, all jobs
+
+
+class QueueFull(Exception):
+    """the job queue holds too much text already: the API answers 429"""
 EXT = {"mp3": "mp3", "opus": "ogg", "flac": "flac", "wav": "wav"}
 SAMPLE_RATE = 24000
 
@@ -37,7 +42,8 @@ def _title(text: str) -> str:
 
 class Jobs:
     def __init__(self, synth, encode):
-        """synth(spoken_text, params) -> (float32 pcm bytes, info) awaitable; encode(pcm, fmt) -> bytes."""
+        """synth(spoken_text, params) -> (float32 pcm bytes, info) awaitable; encode(chunks, fmt, path) writes the
+        file from float32 mono chunks (an iterator: the whole audio is never in memory)."""
         self.synth, self.encode = synth, encode
         self.meta: dict[str, dict] = {}
         self.queue: asyncio.Queue[str] = asyncio.Queue()
@@ -134,6 +140,9 @@ class Jobs:
 
     # ---- commands -------------------------------------------------------------------------------------------
     async def create(self, text: str, segments: list[dict], params: dict, title: str | None) -> dict:
+        waiting = sum(m["chars"] for m in self.meta.values() if m["status"] in ("queued", "running"))
+        if waiting and waiting + len(text) > QUEUE_MAX_CHARS:  # audit #85; one text alone is bounded by the API
+            raise QueueFull(f"{waiting} characters are waiting to be voiced (limit {QUEUE_MAX_CHARS}); retry later")
         jid = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
         os.makedirs(self._dir(jid))
         with open(os.path.join(self._dir(jid), "text.txt"), "w", encoding="utf-8") as f:
@@ -299,19 +308,22 @@ class Jobs:
         import soundfile as sf
 
         m = self.meta[jid]
-        parts, last = [], None
-        for i, s in enumerate(m["segments"]):
-            if not (s["done"] and s.get("duration_s")) or not os.path.isfile(self.seg_path(jid, i)):
-                continue
-            if last is not None:
-                parts.append(np.zeros(int(SAMPLE_RATE * last["pause_after_ms"] / 1000), dtype=np.float32))
-            parts.append(sf.read(self.seg_path(jid, i), dtype="float32")[0])
-            last = s
+
+        def chunks():  # one segment at a time (audit #85)
+            last = None
+            for i, s in enumerate(m["segments"]):
+                if not (s["done"] and s.get("duration_s")) or not os.path.isfile(self.seg_path(jid, i)):
+                    continue
+                if last is not None:
+                    yield np.zeros(int(SAMPLE_RATE * last["pause_after_ms"] / 1000), dtype=np.float32).tobytes()
+                yield sf.read(self.seg_path(jid, i), dtype="float32")[0].tobytes()
+                last = s
+
         fmt = m["params"].get("response_format", "mp3")
         name = f"audio.{EXT.get(fmt, fmt)}"
-        data = self.encode(np.concatenate(parts).tobytes(), fmt)
-        with open(os.path.join(self._dir(jid), name), "wb") as f:
-            f.write(data)
+        tmp = os.path.join(self._dir(jid), f".{name}.part")
+        self.encode(chunks(), fmt, tmp)
+        os.replace(tmp, os.path.join(self._dir(jid), name))
         return name
 
     async def _sweeper(self) -> None:

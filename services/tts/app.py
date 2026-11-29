@@ -117,6 +117,31 @@ def encode(pcm: bytes, fmt: str, sample_rate: int | None) -> bytes:
                           input=buf.getvalue(), capture_output=True, check=True).stdout
 
 
+def encode_stream(chunks, fmt: str, path: str) -> None:
+    """Float32 mono 24 kHz chunks -> `path`, piped into ffmpeg one chunk at a time: a long job is never held in RAM
+    as a whole (audit #85: the list, the joined array, its bytes, the WAV buffer: 5 copies of up to 2 GB each)."""
+    rate = {"mp3": 48000, "opus": 48000}.get(fmt)
+    args = {"wav": ["-c:a", "pcm_s24le", "-f", "wav"],
+            "flac": ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-f", "flac"],
+            "mp3": ["-c:a", "libmp3lame", "-b:a", "320k", "-f", "mp3"],
+            "opus": ["-c:a", "libopus", "-b:a", "160k", "-f", "ogg"]}[fmt]
+    resample = ["-af", "aresample=resampler=soxr:precision=28", "-ar", str(rate)] if rate else []
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(worker.SAMPLE_RATE), "-ac", "1",
+                          "-i", "pipe:0", *resample, *args, path], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for c in chunks:
+            p.stdin.write(c)
+        p.stdin.close()
+    except BaseException:
+        p.kill()
+        raise
+    finally:
+        err = p.stderr.read()
+        p.wait()
+    if p.returncode:
+        raise RuntimeError(f"ffmpeg {fmt}: {err.decode(errors='replace')[-300:]}")
+
+
 class SpeechRequest(BaseModel):
     text: str | None = Field(None, description="Ukrainian text; '+' after a vowel marks stress")
     input: str | None = Field(None, description="Alias of text (OpenAI /v1/audio/speech)")
@@ -644,7 +669,7 @@ async def speech_stream(req: LongSpeechRequest, request: Request) -> StreamingRe
 
 # ---- jobs (history) ------------------------------------------------------------------------------------------------
 
-JOBS = jobs.Jobs(synth=_synth, encode=lambda pcm, fmt: encode(pcm, fmt, None))
+JOBS = jobs.Jobs(synth=_synth, encode=encode_stream)
 _JOB_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
 
@@ -659,7 +684,10 @@ def _job(jid: str) -> dict:
 async def create_job(req: JobRequest) -> dict:
     text, engine, model, voice = _validate(req, LONG_MAX_CHARS)
     segs = await _plan(text, req)
-    return await JOBS.create(text, segs, _params(req, engine, model, voice), req.title)
+    try:
+        return await JOBS.create(text, segs, _params(req, engine, model, voice), req.title)
+    except jobs.QueueFull as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": "300"}) from None
 
 
 @app.get("/v1/jobs", dependencies=[Depends(auth)])

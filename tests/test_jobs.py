@@ -18,6 +18,12 @@ async def synth(text, params):
     return np.full(2400, 0.1, dtype=np.float32).tobytes(), {}
 
 
+def fake_encode(chunks, fmt, path):
+    with open(path, "wb") as f:
+        for c in chunks:
+            f.write(c)
+
+
 def seg(t):
     return {"text": t, "spoken": t, "pause_after_ms": 100}
 
@@ -34,7 +40,7 @@ async def wait(J, jid, states=("done", "error", "canceled"), t=20):
 
 async def main():
     # ---- #32: the first job hits a full disk while writing a segment and again while saving its error status
-    J = jobs.Jobs(synth, lambda pcm, fmt: b"audio")
+    J = jobs.Jobs(synth, fake_encode)
     import soundfile as sf
     real_write, real_save = sf.write, J._save
     state = {"full": True}
@@ -93,7 +99,7 @@ async def main():
                    "params": {"engine": "holos"}, "duration_s": 0, "elapsed_s": 0, "error": None, "audio": None,
                    "ended": None, "segments": [seg("x") | {"done": False}]}
     await J.delete(jid)              # running: only marked
-    J2 = jobs.Jobs(synth, lambda pcm, fmt: b"audio")
+    J2 = jobs.Jobs(synth, fake_encode)
     J2.start()                       # the service starts again
     assert jid not in J2.meta and not os.path.exists(J2._dir(jid)), J2.meta.get(jid)
     print("#45 delete survives a restart ok")
@@ -107,6 +113,36 @@ async def main():
     except HTTPException as exc:
         assert exc.status_code == 422 and "settings.speed" in exc.detail, exc.detail
     print("#104 settings: none accepted, 422 for any key ok")
+    # audit #85: a long job is assembled without holding the whole audio in memory (30 x 60 s = 30 min, 173 MB as
+    # float32: the old path kept ~5 copies), with the real ffmpeg encoder; and the queue is bounded by its text
+    import resource
+    import soundfile as sf2
+    import app as tts_app
+    sf.write = real_write
+    J3 = jobs.Jobs(synth, tts_app.encode_stream)
+    jid = "20990101-000001-abcdef"
+    os.makedirs(J3._dir(jid))
+    one = np.full(jobs.SAMPLE_RATE * 60, 0.1, dtype=np.float32)
+    for i in range(30):
+        sf2.write(J3.seg_path(jid, i), one, jobs.SAMPLE_RATE, format="FLAC")
+    J3.meta[jid] = {"id": jid, "params": {"response_format": "flac"},
+                    "segments": [{"done": True, "duration_s": 60.0, "pause_after_ms": 500} for _ in range(30)]}
+    del one
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    name = J3._assemble(jid)
+    grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    assert sf2.info(os.path.join(J3._dir(jid), name)).duration > 30 * 60, name
+    assert grew < 100, f"assembling 30 min took {grew:.0f} MB more memory"
+    print(f"#85 30 min assembled with +{grew:.0f} MB ok")
+    jobs.QUEUE_MAX_CHARS = 10
+    J4 = jobs.Jobs(synth, fake_encode)
+    J4.meta["x"] = {"status": "queued", "chars": 8}
+    try:
+        await J4.create("дев'ять символів", [seg("x")], {"engine": "holos"}, None)
+        raise AssertionError("a job over the queue limit was taken")
+    except jobs.QueueFull:
+        pass
+    print("#85 queue bounded by its text ok")
     print("JOBS OK")
 
 
