@@ -1,7 +1,11 @@
-# GPU node (NVIDIA, CUDA 12.8+ driver, nvidia-container-toolkit): STT, TTS and diarize on the GPU, the rest stays on
+# GPU node (NVIDIA driver 580+ for CUDA 13.2, nvidia-container-toolkit): STT, TTS and diarize on the GPU, the rest stays on
 # the CPU.
 #   docker compose -f compose.yaml -f compose.gpu.yaml --env-file .env up -d     (+ compose.ui.yaml for the web UI)
 # Check first:  docker run --rm --gpus all ubuntu:24.04 nvidia-smi
+# the oldest NVIDIA driver the GPU images run on (torch 2.15 cu132, CUDA minor version compatibility): the signed
+# manifest carries it, and the updater does not install a release on a GPU node with an older driver
+x-gpu-min-driver: "580"
+
 x-gpu: &gpu
   deploy:
     resources:

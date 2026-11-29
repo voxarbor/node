@@ -7,7 +7,7 @@
 
 - Docker із compose v2 (Linux, або Windows/macOS із Docker Desktop чи WSL2).
 - ~25 ГБ вільного диска (з відеокартою ~35 ГБ), бажано 16 ГБ RAM і 4+ ядра процесора.
-- Для відеокарти: NVIDIA з драйвером для CUDA 12.8+ і nvidia-container-toolkit. Перевірка:
+- Для відеокарти: NVIDIA з драйвером 580 або новішим (CUDA 13.2) і nvidia-container-toolkit. Перевірка:
   `docker run --rm --gpus all ubuntu:24.04 nvidia-smi`.
 
 ## Встановлення одним скриптом (install.sh)

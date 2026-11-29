@@ -11,7 +11,7 @@ rebuilt; "Run workflow" rebuilds all). Tags: the service version (`services/<nam
 | image | what |
 |---|---|
 | `ghcr.io/voxarbor/node-tts` | TTS API (UI off on nodes); HolosTTS + StyleTTS2 + accentuk **light** weights are inside (~7 GB) |
-| `ghcr.io/voxarbor/node-tts-cuda` | the same TTS built with CUDA 12.8 PyTorch (incl. RTX 50xx), for `compose.gpu.yaml` |
+| `ghcr.io/voxarbor/node-tts-cuda` | the same TTS built with CUDA 13.2 PyTorch 2.15 (incl. RTX 50xx; NVIDIA driver 580+), for `compose.gpu.yaml` |
 | `ghcr.io/voxarbor/node-translate` | translate + punctuation; models download on first use into a volume |
 | `ghcr.io/voxarbor/node-diarize` | diarization; its two small ONNX models (~35 MB) are inside |
 | `ghcr.io/voxarbor/node-fetch` | optional YouTube fetch: yt-dlp + deno (JS challenges), no models (~400 MB) |
@@ -50,7 +50,7 @@ Nodes behind NAT can instead dial out to the coordinator over one WebSocket and 
 
 ## GPU nodes (since 0.8.0)
 
-An NVIDIA node (driver for CUDA 12.8+, nvidia-container-toolkit; check `docker run --rm --gpus all ubuntu:24.04 nvidia-smi`)
+An NVIDIA node (driver 580 or newer, for CUDA 13.2; nvidia-container-toolkit; check `docker run --rm --gpus all ubuntu:24.04 nvidia-smi`)
 adds `compose.gpu.yaml` (best pinned in `.env`: `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`): STT runs `node-stt-cuda` (speaches CUDA + the same patch; `STT_GPU_IMAGE`, float16), TTS the
 `node-tts-cuda` image with `TTS_DEVICE=cuda` and `queue_max` 16 (`TTS_GPU_QUEUE_MAX`); translate, diarize and fetch
 stay on the CPU. `/capabilities` then shows `services.stt.device` / `services.tts.device` = `cuda` (TTS reports what its
@@ -419,7 +419,7 @@ diarize, 1024 for TTS and translate). Default mode `normal`. `/capabilities` rep
   references: old tags of ghcr.io/voxarbor/node-* and the speaches STT image, the models image after `init-opus`,
   and untagged layers of this project (by its source label). Nothing else on the host is touched.
 - Images share layers: tts and diarize are built on node-base-av (python + ffmpeg) and node-base-torch (cpu or
-  cu128), so a node stores ffmpeg and torch once.
+  cu132), so a node stores ffmpeg and torch once.
 
 ## Names
 

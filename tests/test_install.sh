@@ -74,6 +74,19 @@ out=$(FAIL_PULL=1 run_install) && fail "reinstall went on after a failed pull"
 [ ! -e "$T/node/.install-new" ] || fail "staging folder left behind after a failed reinstall"
 echo "failed pull: nothing switched, reinstall keeps the node; .env 0600 all the time ok"
 
+# ---------- 1b. GPU: a driver older than the GPU images need (580) installs the CPU variant with a reason ----------
+printf '#!/bin/sh\ncase "$*" in *driver_version*) echo "$FAKE_DRV" ;; *name*) echo "RTX Test" ;; *) echo "GPU 0: RTX Test" ;; esac\n' > "$T/bin/nvidia-smi"
+chmod +x "$T/bin/nvidia-smi"
+out=$(cd "$T" && FAKE_DRV=570.86.15 NODE_DIR="$T/node" sh "$ROOT/install.sh" --coordinator https://c.invalid --join j_1 \
+      --services stt 2>&1) || true
+echo "$out" | grep -q "застарий" || fail "an old driver was not reported: $out"
+grep -q "^COMPOSE_FILE=.*compose.gpu.yaml" "$T/node/.env" && fail "GPU variant with driver 570"
+out=$(cd "$T" && FAKE_DRV=596.36 NODE_DIR="$T/node" sh "$ROOT/install.sh" --coordinator https://c.invalid --join j_1 \
+      --services stt 2>&1) || true
+grep -q "^COMPOSE_FILE=.*compose.gpu.yaml" "$T/node/.env" || fail "no GPU variant with driver 596: $out"
+rm -f "$T/bin/nvidia-smi"
+echo "GPU driver older than 580: CPU variant with a reason; 596: GPU variant ok"
+
 # ---------- 2. uninstall: --dry-run touches nothing; odd folders are refused ----------
 : > "$T/docker.log"
 out=$(NODE_DIR="$T/node" sh "$ROOT/install.sh" --uninstall --dry-run 2>&1) || fail "dry-run uninstall failed: $out"

@@ -163,8 +163,13 @@ $DOCKER compose version >/dev/null 2>&1 || die "немає docker compose v2 (п
 GPU=""
 if [ "$GPU_MODE" = auto ]; then
   SMI=$(command -v nvidia-smi || true); [ -n "$SMI" ] || [ ! -x /usr/lib/wsl/lib/nvidia-smi ] || SMI=/usr/lib/wsl/lib/nvidia-smi
+  DRV=$([ -n "$SMI" ] && "$SMI" --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n 1 || true)
   if [ -n "$SMI" ] && $DOCKER run --rm --gpus all ubuntu:24.04 nvidia-smi -L </dev/null >/dev/null 2>&1; then
-    GPU=1; say "відеокарта: $("$SMI" --query-gpu=name --format=csv,noheader | head -n 1) — розпізнавання, озвучення й мовці на ній"
+    if [ -n "$DRV" ] && [ "${DRV%%.*}" -lt 580 ] 2>/dev/null; then   # = x-gpu-min-driver in compose.gpu.yaml (CUDA 13.2)
+      say "драйвер NVIDIA $DRV застарий для відеокарти (потрібен 580 або новіший) — поки все на процесорі; оновіть драйвер і запустіть установлення ще раз"
+    else
+      GPU=1; say "відеокарта: $("$SMI" --query-gpu=name --format=csv,noheader | head -n 1) — розпізнавання, озвучення й мовці на ній"
+    fi
   else say "відеокарта NVIDIA для Docker не знайдена — усе на процесорі"; fi
 fi
 
