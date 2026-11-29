@@ -133,22 +133,25 @@ assert applied == ["v9.9.9"], applied
 print("#43 drain: fresh check, pause respected ok")
 
 # ---------- #16: no viewers is not enough: /gen parts and their unfetched results hold the update ----------
+# a running part may hold it up to GEN_DRAIN_S; a queue or an unfetched file only the viewers' DRAIN_S (Fable #2)
 gen = {"running": "part-1", "queued": 0, "unfetched": 0}
 upd.http_json = lambda url, timeout=10: dict(gen) if "gen" in url else {}
 applied.clear()
 wish["version"] = "v9.9.9"
 u.drain_since = None
-upd.DRAIN_S = 0                 # the viewer drain is over at once
+upd.DRAIN_S, upd.GEN_DRAIN_S = 100, 10800
 u.step()                        # starts draining
+u.drain_since -= 200            # past the viewers' drain
 u.step()
 assert not applied, "applied while a /gen part was rendering"
 gen.update(running=None, unfetched=1)
+u.drain_since += 150            # 50 s into the drain
 u.step()
 assert not applied, "applied while a /gen result waited for the coordinator"
-gen.update(unfetched=0)
+u.drain_since -= 100            # 150 s: an unfetched file does not hold it longer than DRAIN_S
 u.step()
 assert applied == ["v9.9.9"], applied
-print("#16 drain waits for /gen parts and unfetched results ok")
+print("#16 drain waits for a rendering part; a queue or unfetched file only the viewers' drain time ok")
 
 # ---------- #9: an update cut off mid-way (SIGTERM, power) is rolled back at the next start ----------
 wd2 = tempfile.mkdtemp()

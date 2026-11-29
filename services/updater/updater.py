@@ -310,13 +310,14 @@ def tts_idle():
         return True  # tts not running is not a reason to wait
 
 
-def gen_idle():
-    """audit #16: no /gen part running or queued and no finished result waiting for the coordinator to fetch it"""
+def gen_busy():
+    """audit #16: (a part renders, something else waits: a queued part or a result not fetched yet); gen 0.1.8+
+    cancels its queue while draining, so "queued" clears by itself"""
     try:
         h = http_json(GEN, timeout=10)
     except Exception:  # noqa: BLE001
-        return True  # gen off or not running: nothing to wait for
-    return not h.get("running") and not h.get("queued") and not h.get("unfetched")
+        return False, False  # gen off or not running: nothing to wait for
+    return bool(h.get("running")), bool(h.get("queued") or h.get("unfetched"))
 
 
 def desired():
@@ -682,8 +683,9 @@ class Updater:
         waited = time.time() - self.drain_since
         if not quiet and waited < DRAIN_S:
             return
-        if waited < GEN_DRAIN_S and not gen_idle():  # viewers are not enough: /gen jobs and their files too (#16)
-            return
+        rendering, waiting = gen_busy()  # viewers are not enough: /gen jobs and their files too (#16)
+        if (rendering and waited < GEN_DRAIN_S) or (waiting and waited < DRAIN_S):
+            return  # a running part may take long; a queue or an unfetched file gets the viewers' drain time
         self.drain_end()
         self.apply(tag, man)
 
