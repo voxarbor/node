@@ -33,7 +33,7 @@ services:
       <<: *env
       VOXARBOR_NODE_VERSION: ${VOXARBOR_NODE_TAG:-v0.18.8}
       STT_MODEL: ${STT_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
-      STT_IMAGE: ghcr.io/speaches-ai/speaches:0.8.3-cpu
+      STT_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-stt:${VOXARBOR_NODE_TAG:-v0.18.8}
       TTS_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-tts:${VOXARBOR_NODE_TAG:-v0.18.8}
       TRANSLATE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-translate:${VOXARBOR_NODE_TAG:-v0.18.8}
       DIARIZE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize:${VOXARBOR_NODE_TAG:-v0.18.8}
@@ -48,7 +48,7 @@ services:
 
   stt:
     <<: *common
-    image: ghcr.io/speaches-ai/speaches:0.8.3-cpu   # upstream public image, pinned
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-stt:${VOXARBOR_NODE_TAG:-v0.18.8}   # speaches 0.8.3 + services/stt/patch.py
     environment:
       <<: *env
       WHISPER__INFERENCE_DEVICE: cpu

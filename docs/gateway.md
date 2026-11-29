@@ -17,7 +17,7 @@ rebuilt; "Run workflow" rebuilds all). Tags: the service version (`services/<nam
 | `ghcr.io/voxarbor/node-fetch` | optional YouTube fetch: yt-dlp + deno (JS challenges), no models (~400 MB) |
 | `ghcr.io/voxarbor/node-node-info` | `/capabilities` + the one-shot Whisper download |
 | `ghcr.io/voxarbor/node-models-opus:1` | data-only: Opus-MT models (CT2 int8) copied once into the translate volume (manual workflow `models-opus.yml`) |
-| `ghcr.io/speaches-ai/speaches:0.8.3-cpu` | STT, upstream public image; the Whisper model downloads once (`init-stt`) |
+| `ghcr.io/voxarbor/node-stt` | STT: speaches 0.8.3 with `services/stt/patch.py` (temperature fallback and no conditioning on the previous window, against Whisper loops on music); the Whisper model downloads once (`init-stt`) |
 
 Why the TTS weights stay in its image: ~1.4 GB of 7 GB, and large downloads at first start are the most fragile
 step; a node then starts complete. The other models download at first start into named volumes.
@@ -51,7 +51,7 @@ Nodes behind NAT can instead dial out to the coordinator over one WebSocket and 
 ## GPU nodes (since 0.8.0)
 
 An NVIDIA node (driver for CUDA 12.8+, nvidia-container-toolkit; check `docker run --rm --gpus all ubuntu:24.04 nvidia-smi`)
-adds `compose.gpu.yaml` (best pinned in `.env`: `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`): STT runs the upstream speaches CUDA image (`STT_GPU_IMAGE`, float16), TTS the
+adds `compose.gpu.yaml` (best pinned in `.env`: `COMPOSE_FILE=compose.yaml:compose.gpu.yaml`): STT runs `node-stt-cuda` (speaches CUDA + the same patch; `STT_GPU_IMAGE`, float16), TTS the
 `node-tts-cuda` image with `TTS_DEVICE=cuda` and `queue_max` 16 (`TTS_GPU_QUEUE_MAX`); translate, diarize and fetch
 stay on the CPU. `/capabilities` then shows `services.stt.device` / `services.tts.device` = `cuda` (TTS reports what its
 worker really uses once it has loaded; it falls back to `cpu` if torch sees no GPU) and `node.gpu_name`, `vram_gb`,
@@ -111,7 +111,7 @@ first). Real example from a test node (lists shortened with "..."; `local_ai_ver
   },
   "services": {
     "stt": {
-      "image": "ghcr.io/speaches-ai/speaches:0.8.3-cpu",
+      "image": "ghcr.io/voxarbor/node-stt:v0.18.9",
       "available": true,
       "healthy": true,
       "loaded": null,
