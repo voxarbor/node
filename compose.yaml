@@ -28,16 +28,16 @@ services:
 
   node-info:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-node-info:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-node-info:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
-      VOXARBOR_NODE_VERSION: ${VOXARBOR_NODE_TAG:-v0.18.11}
+      VOXARBOR_NODE_VERSION: ${VOXARBOR_NODE_TAG:-v0.18.12}
       STT_MODEL: ${STT_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
-      STT_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-stt:${VOXARBOR_NODE_TAG:-v0.18.11}
-      TTS_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-tts:${VOXARBOR_NODE_TAG:-v0.18.11}
-      TRANSLATE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-translate:${VOXARBOR_NODE_TAG:-v0.18.11}
-      DIARIZE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize:${VOXARBOR_NODE_TAG:-v0.18.11}
-      FETCH_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-fetch:${VOXARBOR_NODE_TAG:-v0.18.11}
+      STT_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-stt:${VOXARBOR_NODE_TAG:-v0.18.12}
+      TTS_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-tts:${VOXARBOR_NODE_TAG:-v0.18.12}
+      TRANSLATE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-translate:${VOXARBOR_NODE_TAG:-v0.18.12}
+      DIARIZE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize:${VOXARBOR_NODE_TAG:-v0.18.12}
+      FETCH_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-fetch:${VOXARBOR_NODE_TAG:-v0.18.12}
     volumes:
       - updater-ctl:/ctl:ro       # node-updater status for /capabilities.updater
       - hf-cache:/hf:ro           # only to read the Whisper model's revision
@@ -48,7 +48,7 @@ services:
 
   stt:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-stt:${VOXARBOR_NODE_TAG:-v0.18.11}   # speaches 0.8.3 + services/stt/patch.py
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-stt:${VOXARBOR_NODE_TAG:-v0.18.12}   # speaches 0.8.3 + services/stt/patch.py
     environment:
       <<: *env
       WHISPER__INFERENCE_DEVICE: cpu
@@ -70,7 +70,7 @@ services:
 
   tts:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-tts:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-tts:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       ENABLE_UI: "false"   # compose.ui.yaml turns the web UI on
@@ -95,7 +95,7 @@ services:
 
   translate:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-translate:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-translate:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       TRANSLATE_MODEL: nllb-600m
@@ -113,7 +113,7 @@ services:
 
   diarize:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       IDLE_TTL: "120"
@@ -129,7 +129,7 @@ services:
   # outbound link to a coordinator (docs/connect.md): only active with COORDINATOR_URL, otherwise it idles
   connector:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-connector:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-connector:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       COORDINATOR_URL: ${COORDINATOR_URL:-}
@@ -147,7 +147,7 @@ services:
   fetch:
     <<: *common
     profiles: ["fetch"]
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-fetch:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-fetch:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       QUEUE_MAX: ${FETCH_QUEUE_MAX:-4}
@@ -167,7 +167,7 @@ services:
   gen:
     <<: *common
     profiles: ["gen"]
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-gen:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-gen:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       GEN_CACHE_GB: ${GEN_CACHE_GB:-20}         # bundles kept on disk (LRU)
@@ -205,7 +205,7 @@ services:
   # UPDATER_MODE=auto | notify | off in .env (the stricter of this and the coordinator's setting wins).
   updater:
     <<: *common
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-updater:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-updater:${VOXARBOR_NODE_TAG:-v0.18.12}
     environment:
       <<: *env
       UPDATER_MODE: ${UPDATER_MODE:-auto}
@@ -222,7 +222,7 @@ services:
   # one-shot: the Whisper model into STT (idempotent)
 
   init-stt:
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-node-info:${VOXARBOR_NODE_TAG:-v0.18.11}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-node-info:${VOXARBOR_NODE_TAG:-v0.18.12}
     command: ["python", "init_models.py"]
     environment:
       <<: *env
