@@ -1,6 +1,6 @@
 FROM python:3.12.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/cache HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_DISABLE_XET=1
-RUN pip install --no-cache-dir ctranslate2==4.9.1 tokenizers==0.23.3 huggingface_hub==2.4.0 py3langid==0.4.0 sentencepiece==0.2.3 \
+RUN pip install --no-cache-dir ctranslate2==4.9.2 tokenizers==0.23.3 huggingface_hub==2.4.0 py3langid==0.4.0 sentencepiece==0.2.3 \
     fastapi==0.162.0 uvicorn==0.54.0
 WORKDIR /app
 # onnxruntime: punctuation model (punct.py); own layer keeps the one above cached
