@@ -111,7 +111,7 @@ first). Real example from a test node (lists shortened with "..."; `local_ai_ver
   },
   "services": {
     "stt": {
-      "image": "ghcr.io/voxarbor/node-stt:v0.18.14",
+      "image": "ghcr.io/voxarbor/node-stt:v0.18.15",
       "available": true,
       "healthy": true,
       "loaded": null,
