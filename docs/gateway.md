@@ -111,7 +111,7 @@ first). Real example from a test node (lists shortened with "..."; `local_ai_ver
   },
   "services": {
     "stt": {
-      "image": "ghcr.io/voxarbor/node-stt:v0.18.13",
+      "image": "ghcr.io/voxarbor/node-stt:v0.18.14",
       "available": true,
       "healthy": true,
       "loaded": null,
@@ -340,7 +340,7 @@ simply stop appearing.
 
 ## Generation: /gen, Remotion Render (since 0.18.0)
 
-Optional service `gen` (compose profile `gen`, image `node-gen`: Node 22, Remotion 4.0.547 and, for bundles built with it, 4.0.545 (one Chrome Headless Shell); a bundle renders with its own version, `models[].versions` lists them).
+Optional service `gen` (compose profile `gen`, image `node-gen`: Node 22, Remotion 4.0.547, Chrome Headless Shell; `models[].versions` lists the Remotion versions it renders).
 Model `remotion` (kind `render`) renders one part of a Remotion composition per job. One job at a time.
 
 - `POST /gen/v1/jobs` `{id, model: "remotion", kind: "render", settings: {part: "video" | "audio" | "info",

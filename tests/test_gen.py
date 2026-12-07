@@ -59,7 +59,7 @@ def build_bundle(old=None):
 
 
 SHA, raw = build_bundle()
-OLD_SHA, old_raw = build_bundle("4.0.545")   # a bundle of the previous Remotion: the transition (gen 0.2.0)
+OLD_SHA, old_raw = build_bundle("4.0.545")   # a bundle of the previous Remotion: refused since gen 0.3.0
 
 # 2. a fake coordinator media endpoint and the gen service on one network
 subprocess.run(["docker", "network", "create", NET], capture_output=True)
@@ -131,7 +131,7 @@ def fetch(sha, path):
 
 try:
     h = start_gen()
-    assert h["remotion"] == "4.0.547" and h["versions"] == ["4.0.547", "4.0.545"], h
+    assert h["remotion"] == "4.0.547" and h["versions"] == ["4.0.547"], h
     assert h["slots"] == 1 and h["bundles"] == [], h
     # errors before any work
     st, b = call("POST", "/v1/jobs", job("bad1", foo=1))
@@ -248,15 +248,18 @@ try:
     assert wait("r-l-2")["status"] == "done"
     print("#38 lease: an unasked part is canceled, one without lease_s waits ok")
 
-    # Remotion transition: a bundle built with 4.0.545 renders with 4.0.545, the fixture's with 4.0.547
-    fps = {}
-    for k, (jid, sha, data, ver) in enumerate([("r-old", OLD_SHA, old_raw, "4.0.545"), ("r-new", SHA, raw, "4.0.547")] * 2):
-        body = {**job(f"{jid}-{k}", frames=[0, 119]), "inputs": [{"role": "bundle", "sha256": sha, "bytes": len(data)}]}
-        assert call("POST", "/v1/jobs", body)[0] == 202
-        j = wait(f"{jid}-{k}")
-        assert j["status"] == "done" and j["remotion"] == ver and j["outputs"][0]["frames"] == 120, j
-        fps.setdefault(ver, []).append(round(120 / (j["ended_at"] - j["started_at"]), 1))
-    print(f"two Remotion versions: each bundle renders with its own ok; fps (120 frames, 2 runs) {fps}")
+    # the 4.0.545 transition is over (gen 0.3.0): its bundles are refused, the fixture's renders with 4.0.547
+    body = {**job("r-old-1", frames=[0, 9]), "inputs": [{"role": "bundle", "sha256": OLD_SHA, "bytes": len(old_raw)}]}
+    assert call("POST", "/v1/jobs", body)[0] == 202
+    j = wait("r-old-1")
+    assert j["status"] == "error" and j["error_code"] == "unsupported_remotion_version", j
+    st, b = call("POST", "/v1/jobs", job("r-old-2", remotion_version="4.0.545"))
+    assert st == 422 and b"unsupported_remotion_version" in b, (st, b)
+    assert call("POST", "/v1/jobs", job("r-new-1", frames=[0, 119]))[0] == 202
+    j = wait("r-new-1")
+    assert j["status"] == "done" and j["remotion"] == "4.0.547" and j["outputs"][0]["frames"] == 120, j
+    print(f"Remotion 4.0.547 only: a 4.0.545 bundle is refused, 4.0.547 renders ok "
+          f"({120 / (j['ended_at'] - j['started_at']):.1f} fps)")
 
     # #83: a body arriving in two chunks that split one Ukrainian letter keeps the letter (the composition id comes
     # back in Remotion's "no composition" error)

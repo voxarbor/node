@@ -28,7 +28,8 @@ const GL_DEFAULT = env.GEN_GL || "swangle";
 const OUTPUT_TTL_S = Number(env.GEN_OUTPUT_TTL_S || 7200);
 const PROPS_MAX = 256 * 1024;
 const REMOTION = JSON.parse(fs.readFileSync(new URL("./node_modules/remotion/package.json", import.meta.url))).version;
-// older Remotion versions still rendered during a transition (each in /app/versions/<v>, see the Dockerfile)
+// older Remotion versions rendered during a transition, each in /app/versions/<v> with its own npm ci (none now;
+// 4.0.545 was removed in gen 0.3.0)
 const VERSIONS_DIR = new URL("./versions/", import.meta.url).pathname;
 const OLDER = (() => { try { return fs.readdirSync(VERSIONS_DIR).filter((v) => /^\d+\.\d+\.\d+$/.test(v)); } catch { return []; } })();
 const VERSIONS = [REMOTION, ...OLDER.filter((v) => v !== REMOTION)];
