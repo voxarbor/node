@@ -16,7 +16,7 @@ x-gpu: &gpu
 services:
   stt:
     <<: *gpu
-    image: ${STT_GPU_IMAGE:-${REGISTRY:-ghcr.io/voxarbor}/node-stt-cuda:${VOXARBOR_NODE_TAG:-v0.18.15}}   # speaches 0.8.3 CUDA + patch
+    image: ${STT_GPU_IMAGE:-${REGISTRY:-ghcr.io/voxarbor}/node-stt-cuda:${VOXARBOR_NODE_TAG:-v0.18.16}}   # speaches 0.8.3 CUDA + patch
     environment:
       WHISPER__INFERENCE_DEVICE: cuda
       NVIDIA_VISIBLE_DEVICES: ${NODE_GPUS:-all}
@@ -24,7 +24,7 @@ services:
 
   tts:
     <<: *gpu
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-tts-cuda:${VOXARBOR_NODE_TAG:-v0.18.15}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-tts-cuda:${VOXARBOR_NODE_TAG:-v0.18.16}
     environment:
       TTS_DEVICE: cuda
       NVIDIA_VISIBLE_DEVICES: ${NODE_GPUS:-all}   # e.g. NODE_GPUS=0: only the first GPU
@@ -32,7 +32,7 @@ services:
 
   diarize:
     <<: *gpu
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize-cuda:${VOXARBOR_NODE_TAG:-v0.18.15}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize-cuda:${VOXARBOR_NODE_TAG:-v0.18.16}
     environment:
       DIARIZE_ENGINE: pyannote   # community-1: better speaker counting; the CPU image keeps sherpa-onnx
       DIARIZE_DEVICE: cuda
@@ -49,14 +49,14 @@ services:
     <<: *gpu   # only to read the GPU name / VRAM / load with nvidia-smi
     environment:
       STT_DEVICE: cuda
-      STT_IMAGE: ${STT_GPU_IMAGE:-${REGISTRY:-ghcr.io/voxarbor}/node-stt-cuda:${VOXARBOR_NODE_TAG:-v0.18.15}}
-      DIARIZE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize-cuda:${VOXARBOR_NODE_TAG:-v0.18.15}
-      TTS_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-tts-cuda:${VOXARBOR_NODE_TAG:-v0.18.15}
+      STT_IMAGE: ${STT_GPU_IMAGE:-${REGISTRY:-ghcr.io/voxarbor}/node-stt-cuda:${VOXARBOR_NODE_TAG:-v0.18.16}}
+      DIARIZE_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-diarize-cuda:${VOXARBOR_NODE_TAG:-v0.18.16}
+      TTS_IMAGE: ${REGISTRY:-ghcr.io/voxarbor}/node-tts-cuda:${VOXARBOR_NODE_TAG:-v0.18.16}
 
   # Remotion Render on a GPU node: gl stays swangle (CPU) by default: in WSL there is no NVIDIA Vulkan driver and
   # Chrome silently renders in software. The GPU here only lets gen see the GPU load (the owner playing = busy).
   gen:
-    image: ${REGISTRY:-ghcr.io/voxarbor}/node-gen:${VOXARBOR_NODE_TAG:-v0.18.15}
+    image: ${REGISTRY:-ghcr.io/voxarbor}/node-gen:${VOXARBOR_NODE_TAG:-v0.18.16}
     environment:
       GEN_DEVICE: cuda
       NVIDIA_VISIBLE_DEVICES: ${NODE_GPUS:-all}

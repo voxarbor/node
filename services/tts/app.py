@@ -895,7 +895,9 @@ async def phonemize_names(req: PhonemizeRequest) -> dict:
 
 # Weights of engines this node does not run (owner 2026-11-26): StyleTTS2 is downloaded on first use only; a node
 # where it is off (not in TTS_ENGINES) drops what an earlier version or an earlier setting left in the HF cache.
-UNUSED_MODEL_REPOS = {"styletts2": ("patriotyk/styletts2_ukrainian_multispeaker", "patriotyk/styletts2_ukrainian_single")}
+UNUSED_MODEL_REPOS = {"styletts2": ("patriotyk/styletts2_ukrainian_multispeaker_hifigan", "patriotyk/styletts2_ukrainian_single")}
+# repos under an old name: their cache is dead weight on every node (the model is fetched under the new name)
+STALE_MODEL_REPOS = ("patriotyk/styletts2_ukrainian_multispeaker",)
 
 
 def drop_unused_models(hub: str | None = None) -> int:
@@ -904,7 +906,7 @@ def drop_unused_models(hub: str | None = None) -> int:
     if not os.path.isdir(hub):
         return 0
     drop = [f"models--{r.replace('/', '--')}" for e, repos in UNUSED_MODEL_REPOS.items() if e not in worker.ENGINES
-            for r in repos]
+            for r in repos] + [f"models--{r.replace('/', '--')}" for r in STALE_MODEL_REPOS]
     drop = [d for d in drop if os.path.isdir(os.path.join(hub, d))]
     if not drop:
         return 0

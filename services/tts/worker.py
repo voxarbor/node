@@ -16,7 +16,7 @@ SAMPLE_RATE = 24000
 VOICES_DIR = os.environ.get("VOICES_DIR", "/opt/space/voices")
 SINGLE_STYLE = os.environ.get("SINGLE_STYLE", "/opt/space/filatov.pt")
 MODEL_REPOS = {
-    "multi": "patriotyk/styletts2_ukrainian_multispeaker",
+    "multi": "patriotyk/styletts2_ukrainian_multispeaker_hifigan",  # renamed on HF (2026-12; the old name redirects)
     "single": "patriotyk/styletts2_ukrainian_single",
 }
 HOLOS_DIR = os.environ.get("HOLOS_DIR", "/opt/holos")  # holos.pt, voices.pt, voices.json, voice_encoder.pt
