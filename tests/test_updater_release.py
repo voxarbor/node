@@ -182,6 +182,27 @@ assert upd.driver_too_old("570.86.15", "580") and not upd.driver_too_old("580.65
 assert not upd.driver_too_old(None, "580") and not upd.driver_too_old("596.36", None)
 print("GPU driver older than the release needs: the update waits with a reason, then goes on ok")
 
+# ---------- gateway self-heal (2026-12-09): no answer from the gateway while node-info answers -> recreated ----------
+up = {"gateway": False, "node-info": True}
+upd.http_json = lambda url, headers=None, timeout=15: ({"status": "ok"} if up["node-info" if "node-info" in url else "gateway"]
+                                                      else (_ for _ in ()).throw(OSError("no answer")))
+calls.clear()
+u.st = type("S", (), {"set": lambda self, **kw: self.d.update(kw), "d": {"state": "idle"}})()
+u.gw_down, u.gw_healed = None, 0.0
+u.p.compose = lambda files=None, extra_env=None: (["docker", "compose"], {})
+t = 10_000.0
+assert u.gateway_watch(now=t) is False                      # first miss: wait
+assert u.gateway_watch(now=t + 120) is False                # 2 min: still waiting
+assert u.gateway_watch(now=t + 200) is True                 # over 3 min: recreated
+assert any("up -d --no-deps --force-recreate gateway" in c for c in calls), calls
+calls.clear()
+assert u.gateway_watch(now=t + 300) is False and u.gateway_watch(now=t + 500) is False   # not again within 10 min
+up["node-info"] = False                                     # updater's own network is gone: not the gateway's fault
+assert u.gateway_watch(now=t + 2000) is False and u.gateway_watch(now=t + 2400) is False and not calls, calls
+up.update(gateway=True, **{"node-info": True})
+assert u.gateway_watch(now=t + 2500) is False and u.gw_down is None
+print("gateway self-heal: recreated after 3 min without an answer, once per 10 min, not when node-info is down ok")
+
 # ---------- #9: an update cut off mid-way (SIGTERM, power) is rolled back at the next start ----------
 wd2 = tempfile.mkdtemp()
 env2 = os.path.join(wd2, ".env")

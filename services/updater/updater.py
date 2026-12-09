@@ -33,6 +33,11 @@ TOKEN = os.environ.get("API_KEY", "")
 GATEWAY = os.environ.get("GATEWAY_URL", "http://gateway:8080")
 TTS = os.environ.get("TTS_HEALTH_URL", "http://tts:8000/health")
 GEN = os.environ.get("GEN_HEALTH_URL", "http://gen:8000/health")
+NODE_INFO = os.environ.get("NODE_INFO_HEALTH_URL", "http://node-info:8000/health")
+# the gateway is recreated when it has not answered this long while node-info does (a Windows reboot once started it
+# with no network at all: the node was connected but sent no capabilities and got no update, 2026-12-09)
+GATEWAY_HEAL_S = float(os.environ.get("UPDATER_GATEWAY_HEAL_S", "180"))
+GATEWAY_HEAL_EVERY = 600.0  # at most one recreation per 10 min
 # /gen work outlives a viewer drain: a part renders for minutes, its result waits for the coordinator up to
 # GEN_OUTPUT_TTL_S (2 h); the update waits for gen up to this long
 GEN_DRAIN_S = float(os.environ.get("UPDATER_GEN_DRAIN_S", "10800"))
@@ -353,6 +358,7 @@ class Updater:
         self.prepared = {}  # tag -> manifest (verified, files in cache/<tag>)
         self.pulled = set()  # tags whose images are local
         self.idle_since = None
+        self.gw_down, self.gw_healed = None, 0.0  # gateway_watch
         self.drain_since = None
         self._repaired = None  # release whose opus models were checked (repair)
         self._repair_at = 0.0
@@ -551,6 +557,37 @@ class Updater:
                     last_update={"from": pend.get("from"), "to": pend.get("to"), "ok": False, "at": now_iso(),
                                  "error": "interrupted"})
         return True
+
+    def gateway_watch(self, now=None):
+        """Checked once a minute: a gateway that does not answer /health for GATEWAY_HEAL_S while node-info answers is
+        recreated (docker compose up -d --no-deps --force-recreate gateway; same image and settings). Not during an
+        update (it recreates containers itself), and not when node-info is unreachable too (then it is this
+        container's own network). Returns True when it recreated the gateway."""
+        now = time.time() if now is None else now
+        if self.st.d.get("state") in ("updating", "checking"):
+            self.gw_down = None
+            return False
+
+        def alive(url):
+            try:
+                return http_json(url, timeout=10).get("status") == "ok"
+            except Exception:  # noqa: BLE001
+                return False
+
+        if alive(f"{GATEWAY}/health"):
+            self.gw_down = None
+            return False
+        if not alive(NODE_INFO):
+            return False
+        self.gw_down = self.gw_down or now
+        if now - self.gw_down < GATEWAY_HEAL_S or now - self.gw_healed < GATEWAY_HEAL_EVERY:
+            return False
+        cmd, env = self.p.compose()
+        r = run(cmd + ["up", "-d", "--no-deps", "--force-recreate", "gateway"], check=False, env=env, timeout=300)
+        log(f"gateway did not answer for {now - self.gw_down:.0f} s (node-info did): recreated it",
+            "ok" if r.returncode == 0 else f"failed: {(r.stderr or r.stdout).strip()[-300:]}")
+        self.gw_healed, self.gw_down = now, None
+        return r.returncode == 0
 
     def gateway_sync(self, only_when_quiet=False):
         """The gateway (Caddy, admin API off) reads its Caddyfile only at start, and through a single-file bind mount
@@ -770,11 +807,14 @@ class Updater:
                      timeout=1800)
             log("prune after self-replacement:", (pr.stdout or pr.stderr).strip().splitlines()[-1:] or "")
             self.st.set(pending_self=None)
-        errors, gw_check = 0, 0.0
+        errors, gw_check, gw_watch = 0, 0.0, 0.0
         while True:
             try:
                 self.step()
                 self.join_code_cleanup()
+                if time.time() - gw_watch > 60:
+                    gw_watch = time.time()
+                    self.gateway_watch()
                 if time.time() - gw_check > 300:  # a Caddyfile newer than the running gateway (updated before 0.5.1)
                     gw_check = time.time()
                     self.gateway_sync(only_when_quiet=True)
