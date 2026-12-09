@@ -98,10 +98,8 @@ services:
     image: ${REGISTRY:-ghcr.io/voxarbor}/node-translate:${VOXARBOR_NODE_TAG:-v0.18.16}
     environment:
       <<: *env
-      TRANSLATE_MODEL: nllb-600m
       TRANSLATE_MAX_MODELS: "3"
       TRANSLATE_THREADS: ${TRANSLATE_THREADS:-2}
-      TRANSLATE_NLLB: ${TRANSLATE_NLLB:-0}   # 1 = NLLB-200 fallback for other languages (CC-BY-NC, see NOTICE)
       IDLE_TTL: "120"
       MALLOC_ARENA_MAX: "2"
     cpu_shares: ${NODE_CPU_SHARES:-1024}

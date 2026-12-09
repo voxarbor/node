@@ -11,7 +11,7 @@ VoxArbor coordinator (the site and the scheduling across nodes) is closed; a nod
 services, no access to your computer (docs/security.md, Ukrainian). About your PC it sees only general facts (CPU and GPU model,
 threads, RAM size, OS name, measured speed), no serials, MAC addresses, user names or paths (full list in
 docs/security.md). The coordinator does see the work it sends (audio, texts, generated speech), so a separate PC,
-VM or WSL distribution without important documents or keys is the recommended place for a node. NLLB-200 (non-commercial, CC-BY-NC) is off by default.
+VM or WSL distribution without important documents or keys is the recommended place for a node.
 
 The idea of VoxArbor: people pool their computers into a network that translates and voices videos in Ukrainian.
 More at [github.com/voxarbor](https://github.com/voxarbor).
@@ -23,7 +23,7 @@ first voiced phrase of a video comes after ~42 s; with an NVIDIA GPU (RTX 5070 T
 |---|---|
 | `/tts/v1/audio/speech`, `/tts/v1/audio/speech/stream`, `/tts/v1/jobs` | Ukrainian TTS (HolosTTS; StyleTTS2 opt-in): whole lectures, streaming (first sound ~1.5 s warm), jobs with history and subtitles; Markdown/URL cleanup, English names, numbers, Roman numerals, initials, brackets, stress lexicon |
 | `/stt/v1/audio/transcriptions` | Whisper large-v3-turbo (OpenAI-compatible) |
-| `/translate/v1/translate`, `/translate/v1/punctuate` | → Ukrainian: Opus-MT (NLLB-200 opt-in), punctuation + capitals + sentences for raw captions |
+| `/translate/v1/translate`, `/translate/v1/punctuate` | → Ukrainian: Opus-MT (en, de, ru, be, pl, cs, sk, fr, es, it, pt), punctuation + capitals + sentences for raw captions |
 | `/diarize/v1/diarize` | who speaks when, each speaker's gender (pyannote community-1 on a GPU, sherpa-onnx on a CPU) |
 | `/fetch/v1/info`, `/fetch/v1/subs`, `/fetch/v1/audio` | optional (`COMPOSE_PROFILES=fetch`): YouTube metadata, subtitles and audio fetched from this node's IP |
 | `/capabilities` | what this node runs (schema 1) |
@@ -70,8 +70,7 @@ Size threads and CPU limits to the machine in `.env`. Models load on demand and 
 - `docs/gateway.md`: gateway paths, `/capabilities` contract (schema 1), images, operations.
 - `docs/API.md`: the TTS API (parameters, jobs, SSE, lexicon).
 - `docs/connect.md`: the node's outbound link to a coordinator (protocol 1).
-- `NOTICE`: model licenses. NLLB-200 is non-commercial and StyleTTS2 voices are named after real narrators: both
-  are off by default.
+- `NOTICE`: model licenses. StyleTTS2 voices are named after real narrators, so they are off by default.
 
 ## Development
 
@@ -88,5 +87,4 @@ proposals: GitHub Issues.
 
 ## License
 
-Apache-2.0 (LICENSE). Models and third-party components keep their own licenses: see NOTICE (some are
-opt-in and non-commercial, e.g. NLLB-200).
+Apache-2.0 (LICENSE). Models and third-party components keep their own licenses: see NOTICE.

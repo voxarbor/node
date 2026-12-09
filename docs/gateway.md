@@ -217,7 +217,7 @@ first). Real example from a test node (lists shortened with "..."; `local_ai_ver
         "zle-zle",
         "zlw-zle"
       ],
-      "fallback_model": "nllb-600m",
+      "fallback_model": null,
       "punctuation_model": "1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase",
       "languages": [
         "ar",
@@ -302,7 +302,7 @@ no `models` builds the list from `services.*` as before.
 | `license` | the weights' license id |
 
 Ids today: `holos`, `styletts2`, `whisper-<name>` (from `STT_MODEL`, e.g. `whisper-large-v3-turbo`), `opus-mt`,
-`nllb-200` (only with `TRANSLATE_NLLB=1`), `punct-uk`, `sherpa-diarize` (CPU: pyannote segmentation-3.0 +
+`punct-uk`, `sherpa-diarize` (CPU: pyannote segmentation-3.0 +
 WeSpeaker on sherpa-onnx), `pyannote-community-1` (GPU).
 
 `resources`: `gpus` [{`name`, `vram_gb`, `vram_free_gb`}] (empty without an NVIDIA GPU), `ram_gb`, `ram_free_gb`,
@@ -333,7 +333,8 @@ simply stop appearing.
   `temperature` (0-1, default 0), `hotwords` (string up to 500 characters: names and game terms to prefer). They are
   form fields of `POST /stt/v1/audio/transcriptions` with the same names (speaches 0.8.3). Not available per request
   in speaches 0.8.3: `beam_size` (5) and the VAD silence parameters.
-- **Translation** (`opus-mt`, `nllb-200`): `POST /translate/v1/translate` takes `settings`: `beam_size` (1-5, default
+- **Translation** (`opus-mt`; NLLB-200 was removed in 0.18.17, a pair without an Opus-MT model answers 422 with
+  `X-Error-Code: pair_unavailable`): `POST /translate/v1/translate` takes `settings`: `beam_size` (1-5, default
   2; overrides the top-level `beam_size`), `max_length` (16-400 tokens per sentence, default 400), `repetition_penalty`
   (1.0-1.5, default 1.1). Unknown keys or values out of range: 422. `/translate/health` publishes the schema.
 - **Punctuation** (`punct-uk`) has no settings.

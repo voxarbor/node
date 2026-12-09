@@ -235,10 +235,6 @@ def models(services: dict) -> list[dict]:
         add("opus-mt", "translate", "opus", "translate", tr, tr.get("model_revision") or "Helsinki-NLP/opus-mt",
             "cc-by-4.0", device="cpu")
         out[-1]["settings"] = tr.get("settings") or NO_SETTINGS  # translate 0.4.7+: beam_size, max_length, ...
-        if tr.get("fallback_model"):
-            add("nllb-200", "translate", "nllb", "translate", tr, f"facebook/{tr['fallback_model']}", "cc-by-nc-4.0",
-                device="cpu")
-            out[-1]["settings"] = tr.get("settings") or NO_SETTINGS
         add("punct-uk", "punctuate", "punct", "translate", tr,
             at(tr.get("punctuation_model"), tr.get("punctuation_revision")), "apache-2.0", device="cpu")
     di = services.get("diarize") or {}

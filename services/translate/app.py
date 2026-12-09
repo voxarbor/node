@@ -1,7 +1,7 @@
-"""Text translation API (any language -> Ukrainian by default): Opus-MT tc-big or NLLB-200 on CTranslate2 (see worker).
+"""Text translation API (to Ukrainian): Opus-MT tc-big on CTranslate2 (see worker); other pairs: 422 pair_unavailable.
 
 The model runs in a worker process started on the first request and stopped after IDLE_TTL seconds idle.
-POST /v1/translate {text | segments[], source: "auto"|ISO|NLLB code, target: "uk"} keeps segment order.
+POST /v1/translate {text | segments[], source: "auto"|ISO|FLORES-200 code, target: "uk"} keeps segment order.
 """
 
 import asyncio
@@ -20,7 +20,6 @@ import worker
 
 API_KEY = os.environ["API_KEY"]
 IDLE_TTL = int(os.environ.get("IDLE_TTL", "600"))
-MODEL = os.environ.get("TRANSLATE_MODEL", "nllb-600m")
 MAX_CHARS = 50_000
 
 app = FastAPI(title="translate")
@@ -56,6 +55,9 @@ async def _start() -> None:
     # 0.13.1 kept an EuroLLM GGUF (5.6 GB) in this volume; LLM translation was removed in 0.13.2 (owner): free it
     import shutil
     shutil.rmtree("/cache/llm", ignore_errors=True)
+    # NLLB-200 (CC-BY-NC) was removed in 0.18.17 (owner): its weights (~600 MB-1.2 GB) leave the cache too
+    for d in ("models--JustFrederik--nllb-200-distilled-600M-ct2-int8",):
+        shutil.rmtree(os.path.join("/cache", "hub", d), ignore_errors=True)
 
 
 def _opus_version() -> str | None:
@@ -92,7 +94,8 @@ PERF = _Perf()
 
 @app.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "settings": worker.SETTINGS, "fallback_model": MODEL if worker.nllb_enabled() else None, "loaded": _pool is not None, "idle_ttl": IDLE_TTL,
+    return {"status": "ok", "settings": worker.SETTINGS, "fallback_model": None,  # NLLB-200 removed in 0.18.17; the key stays (contract)
+            "loaded": _pool is not None, "idle_ttl": IDLE_TTL,
             "busy": _busy, "queue_max": QUEUE_MAX, "engine": "opus", "perf": PERF.summary(),
             "punctuation_model": "1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase",
             "punctuation_revision": "d1769a597ce8dfaa070d436bc67d4ee761f58884",  # = punct.REVISION (not imported here)
@@ -219,12 +222,12 @@ async def translate(req: TranslateRequest, request: Request) -> dict:
         units = _split(req.text)
     sentences = [u for u, _ in units if u]
     try:
-        target = worker.nllb_code(req.target)
+        target = worker.lang_code(req.target)
         if req.source == "auto":
             detected = worker.detect(" ".join(sentences)[:2000]) if sentences else req.target
-            source = worker.nllb_code(detected)
+            source = worker.lang_code(detected)
         else:
-            detected, source = None, worker.nllb_code(req.source)
+            detected, source = None, worker.lang_code(req.source)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     if not sentences or source == target:

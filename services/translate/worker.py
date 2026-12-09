@@ -1,23 +1,20 @@
 """Runs in a child process: the models live only here, so stopping the process frees their memory.
 
-Routing: to Ukrainian from a language with an Opus-MT tc-big model (CTranslate2 int8, converted once by
-convert_opus.sh into /cache/opus-mt) -> that model (~5x faster than NLLB on this CPU, its 57k vocabulary is cheap to
-decode); everything else -> NLLB-200 distilled (CTranslate2 int8, 256k vocabulary, ~40 ms per output token here).
+Routing: to Ukrainian from a language with an Opus-MT tc-big model (CTranslate2 int8, copied by init-opus into
+/cache/opus-mt) -> that model; any other pair is not translated here (PairUnavailable: 422 pair_unavailable). NLLB-200
+was removed in node 0.18.17 (owner: not needed, CC-BY-NC license).
 """
 
 import os
 import re
 from collections import OrderedDict
 
-NLLB = {  # name -> (HF repo, pinned revision)
-    "nllb-600m": ("JustFrederik/nllb-200-distilled-600M-ct2-int8", "302d78f00e6fdb50a1064059df7c392b735e9d05"),
-}
 OPUS_DIR = "/cache/opus-mt"
 OPUS_TO_UK = {  # source ISO -> Opus-MT tc-big pair (target token >>ukr<<)
     "en": "en-zle", "de": "de-zle", "ru": "zle-zle", "be": "zle-zle", "pl": "zlw-zle", "cs": "zlw-zle",
     "sk": "zlw-zle", "fr": "fr-zle", "es": "es-zle", "it": "it-zle", "pt": "pt-zle",
 }
-# ISO 639-1 -> NLLB (FLORES-200) codes; NLLB codes themselves are accepted too.
+# ISO 639-1 -> FLORES-200 codes (the API's language codes since the NLLB days; such codes are accepted too)
 LANGS = {
     "uk": "ukr_Cyrl", "en": "eng_Latn", "ru": "rus_Cyrl", "pl": "pol_Latn", "de": "deu_Latn", "fr": "fra_Latn",
     "es": "spa_Latn", "it": "ita_Latn", "pt": "por_Latn", "nl": "nld_Latn", "cs": "ces_Latn", "sk": "slk_Latn",
@@ -30,7 +27,7 @@ LANGS = {
 }
 ISO = {v: k for k, v in LANGS.items()}
 MAX_TOKENS = 400
-# what /v1/translate "settings" accepts (JSON Schema, published in /capabilities models for opus-mt and nllb-200)
+# what /v1/translate "settings" accepts (JSON Schema, published in /capabilities models for opus-mt)
 SETTINGS = {"type": "object", "additionalProperties": False, "properties": {
     "beam_size": {"type": "integer", "minimum": 1, "maximum": 5, "default": 2,
                   "description": "beam search width: wider is a little better and slower"},
@@ -54,26 +51,12 @@ def _get(name: str):
         return _models[name]
     import ctranslate2
 
-    if name.startswith("opus:"):
-        import sentencepiece as spm
+    import sentencepiece as spm
 
-        path = f"{OPUS_DIR}/{name[5:]}"
-        src, tgt = spm.SentencePieceProcessor(f"{path}/source.spm"), spm.SentencePieceProcessor(f"{path}/target.spm")
-        tokens = lambda text: src.encode(text, out_type=str)
-        decode = lambda tokens: tgt.decode(tokens)
-    else:
-        from huggingface_hub import snapshot_download
-        from tokenizers import Tokenizer
-
-        repo, rev = NLLB[name]
-        kw = dict(revision=rev, allow_patterns=["*.bin", "*.json", "*.txt"])
-        try:  # cached copy without network (online loads re-check the HF CDN, which can hang)
-            path = snapshot_download(repo, local_files_only=True, **kw)
-        except Exception:
-            path = snapshot_download(repo, **kw)
-        tok = Tokenizer.from_file(os.path.join(path, "tokenizer.json"))
-        tokens = lambda text: tok.encode(text, add_special_tokens=False).tokens
-        decode = lambda tokens: tok.decode([tok.token_to_id(t) for t in tokens], skip_special_tokens=True)
+    path = f"{OPUS_DIR}/{name[5:]}"
+    src, tgt = spm.SentencePieceProcessor(f"{path}/source.spm"), spm.SentencePieceProcessor(f"{path}/target.spm")
+    tokens = lambda text: src.encode(text, out_type=str)
+    decode = lambda tokens: tgt.decode(tokens)
     _models[name] = (ctranslate2.Translator(path, device="cpu", compute_type="int8", intra_threads=THREADS), tokens, decode)
     while len(_models) > MAX_LOADED:
         _models.popitem(last=False)
@@ -96,7 +79,7 @@ def detect(text: str) -> str:
     return max(scores, key=scores.get) if scores else "en"
 
 
-def nllb_code(lang: str) -> str:
+def lang_code(lang: str) -> str:
     code = LANGS.get(lang.lower(), lang)
     if not re.fullmatch(r"[a-z]{3}_[A-Z][a-z]{3}", code):
         raise ValueError(f"unsupported language: {lang}")
@@ -104,24 +87,16 @@ def nllb_code(lang: str) -> str:
 
 
 class PairUnavailable(ValueError):
-    """this node cannot translate the pair (no Opus-MT model and NLLB is off): another node may (audit #40)"""
+    """this node cannot translate the pair (no Opus-MT model for it): another node may (audit #40)"""
 
 
 def route(source: str, target: str) -> str:
-    """Model name for a pair of NLLB codes."""
+    """Model name for a pair of FLORES-200 codes."""
     pair = OPUS_TO_UK.get(ISO.get(source, "")) if target == "ukr_Cyrl" else None
     if pair and os.path.isfile(f"{OPUS_DIR}/{pair}/model.bin") and os.environ.get("TRANSLATE_OPUS", "1") == "1":
         return "opus:" + pair
-    if not nllb_enabled():
-        raise PairUnavailable(f"{source} -> {target} needs NLLB-200, which is off (CC-BY-NC license: non-commercial "
-                         f"use only); set TRANSLATE_NLLB=1 to enable it, or translate from a language with an "
-                         f"Opus-MT model to Ukrainian")
-    return os.environ.get("TRANSLATE_MODEL", "nllb-600m")
-
-
-def nllb_enabled() -> bool:
-    """NLLB-200 is CC-BY-NC (non-commercial), so it is opt-in."""
-    return os.environ.get("TRANSLATE_NLLB", "0") == "1"
+    raise PairUnavailable(f"{source} -> {target}: no Opus-MT model on this node (it translates to Ukrainian from "
+                          f"{', '.join(sorted(OPUS_TO_UK))})")
 
 
 def punctuate(text: str | None, segments: list[str] | None) -> list[str]:
@@ -133,10 +108,9 @@ def punctuate(text: str | None, segments: list[str] | None) -> list[str]:
 
 def translate(texts: list[str], source: str, target: str, beam_size: int, max_length: int = MAX_TOKENS,
               repetition_penalty: float = 1.1) -> tuple[list[str], str]:
-    """texts: non-empty sentences/segments, all in `source` (NLLB code). Returns (translations, model name)."""
+    """texts: non-empty sentences/segments, all in `source` (FLORES-200 code). Returns (translations, model name)."""
     name = route(source, target)
     tr, tokens, decode = _get(name)
-    opus = name.startswith("opus:")
     # audit #65: the model reads at most MAX_TOKENS; a longer segment is translated in word-bounded pieces that are
     # joined again (its end used to be cut off silently)
     pieces, owner = [], []
@@ -163,10 +137,8 @@ def _pieces(text: str, ntok, limit: int = MAX_TOKENS - 8) -> list[str]:
 
 
 def _translate(texts, source, target, beam_size, max_length, repetition_penalty, name, tr, tokens, decode):
-    opus = name.startswith("opus:")
-    encode = lambda t: ([">>ukr<<"] if opus else [source]) + tokens(t)[:MAX_TOKENS] + ["</s>"]
-    batch = [encode(t) for t in texts]
-    results = tr.translate_batch(batch, target_prefix=None if opus else [[target]] * len(batch), beam_size=beam_size,
+    batch = [[">>ukr<<"] + tokens(t)[:MAX_TOKENS] + ["</s>"] for t in texts]  # Opus-MT tc-big: target token first
+    results = tr.translate_batch(batch, beam_size=beam_size,
                                  max_decoding_length=max_length, max_batch_size=16,
                                  repetition_penalty=repetition_penalty)
     out = [decode([t for t in r.hypotheses[0] if t != target]).strip() for r in results]
@@ -174,8 +146,7 @@ def _translate(texts, source, target, beam_size, max_length, repetition_penalty,
     # lost or doubled one gets a second, wider search; the first hypothesis that keeps them all wins
     bad = [i for i, (s, o) in enumerate(zip(texts, out)) if sorted(PH.findall(s)) != sorted(PH.findall(o))]
     if bad:
-        again = tr.translate_batch([batch[i] for i in bad], target_prefix=None if opus else [[target]] * len(bad),
-                                   beam_size=6, num_hypotheses=6, max_decoding_length=max_length,
+        again = tr.translate_batch([batch[i] for i in bad], beam_size=6, num_hypotheses=6, max_decoding_length=max_length,
                                    repetition_penalty=repetition_penalty)
         for i, r in zip(bad, again):
             want = sorted(PH.findall(texts[i]))
