@@ -9,6 +9,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import platform
 import secrets
 import shutil
 import subprocess
@@ -29,6 +30,11 @@ SERVICES = {  # name -> base URL inside the node's compose network
     "fetch": os.environ.get("FETCH_URL", "http://fetch:8000"),  # optional (compose profile fetch)
     "gen": os.environ.get("GEN_URL", "http://gen:8000"),        # optional (compose profile gen): Remotion Render
 }
+# a node without Docker (VoxArbor Desktop) lists the services it runs (ENABLED_SERVICES=tts,translate) or sets the URL
+# of one it does not run empty; the Docker node sets neither and probes all six, as before
+_ENABLED = {s.strip() for s in os.environ.get("ENABLED_SERVICES", "").split(",") if s.strip()}
+SERVICES = {k: v for k, v in SERVICES.items() if v and (not _ENABLED or k in _ENABLED)}
+WINDOWS = os.name == "nt"
 IMAGES = {k: os.environ.get(f"{k.upper()}_IMAGE", "") for k in SERVICES}
 DEVICES = {k: os.environ.get(f"{k.upper()}_DEVICE", "") for k in SERVICES}  # set by compose.gpu.yaml for stt
 STT_MODEL = os.environ.get("STT_MODEL", "deepdml/faster-whisper-large-v3-turbo-ct2")
@@ -90,8 +96,29 @@ def hardware() -> dict:
         except OSError:
             pass
         drm.append((VENDORS.get(v, "other"), name or f"{VENDORS.get(v, 'unknown').upper()} GPU (PCI {v}:{d})"))
+    if WINDOWS:  # no /proc or /host/os-release there
+        osname = osname or platform.platform(terse=True)
+        cpu = cpu or platform.processor() or None
     _HW.update(cpu_model=cpu, cpu_threads=os.cpu_count(), os=osname, kernel=kernel or None, drm_gpus=drm)
     return _HW
+
+
+def _windows_memory() -> dict:
+    """MemTotal / MemAvailable in bytes through GlobalMemoryStatusEx (Windows has no /proc/meminfo)"""
+    import ctypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+    try:
+        st = MEMORYSTATUSEX(); st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return {"MemTotal": st.ullTotalPhys, "MemAvailable": st.ullAvailPhys}
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
 
 
 def host() -> dict:
@@ -102,6 +129,8 @@ def host() -> dict:
             mem[k] = int(v.split()[0]) * 1024
     except OSError:
         pass
+    if not mem and WINDOWS:
+        mem = _windows_memory()
     try:
         load = [float(x) for x in open("/proc/loadavg").read().split()[:3]]
     except OSError:
@@ -123,7 +152,8 @@ def host() -> dict:
         try:
             line = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,memory.used,utilization.gpu,driver_version",
                                    "--format=csv,noheader,nounits"], capture_output=True, text=True,
-                                  timeout=5).stdout.strip().splitlines()[0]
+                                  timeout=5, creationflags=0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
+                                  ).stdout.strip().splitlines()[0]
             name, total, used, util, drv = [x.strip() for x in line.split(",")]
             out.update(gpu=True, gpu_vendor="nvidia", gpu_name=name, gpu_driver=drv, vram_gb=round(float(total) / 1024, 1),
                        vram_used_gb=round(float(used) / 1024, 1), gpu_util_pct=int(float(util)))
@@ -139,6 +169,8 @@ def static_info() -> dict:
         return _cache["static"]
     info: dict = {}
     try:
+        if "tts" not in SERVICES:
+            raise LookupError("not on this node")
         v = get(f"{SERVICES['tts']}/v1/voices")
         info["tts"] = {"default_engine": v["default_engine"], "engines": {
             e: {"default": d["default"], "favorites": d["favorites"], "voices": d["voices"],
@@ -148,10 +180,12 @@ def static_info() -> dict:
     except Exception as exc:
         info["tts"] = {"error": type(exc).__name__}
     try:
+        if "translate" not in SERVICES:
+            raise LookupError("not on this node")
         info["translate"] = {"languages": sorted(get(f"{SERVICES['translate']}/v1/languages")["languages"])}
     except Exception as exc:
         info["translate"] = {"error": type(exc).__name__}
-    if not any("error" in v for v in info.values()):  # retry next time while a service is still starting
+    if not any("error" in v and v["error"] != "LookupError" for v in info.values()):  # retry while one still starts
         _cache.update(at=time.time(), static=info)
     return info
 
@@ -405,4 +439,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()
+    ThreadingHTTPServer((os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8000"))), Handler).serve_forever()

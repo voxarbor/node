@@ -428,3 +428,14 @@ Everything on a node is called voxarbor-node: the compose project `voxarbor-node
 `voxarbor-node-<service>-1`, volumes `voxarbor-node_*`), the `.env` variable `VOXARBOR_NODE_TAG`, the folder
 `~/voxarbor-node`, the protocol header `X-VoxArbor-Node-Protocol` and the `/capabilities` keys `voxarbor_node_version`,
 `voxarbor_node_tag`, `voxarbor_node_release` (plus `product`, `product_version`). Images: `ghcr.io/voxarbor/node-*`.
+
+## A node without Docker (VoxArbor Desktop)
+
+The services also run as plain processes (Windows included); the Docker node needs none of this and behaves as before.
+- node-info: `ENABLED_SERVICES=tts,translate` (or an empty `<SERVICE>_URL`) lists only the services this node runs;
+  `<SERVICE>_URL` points at each one (e.g. `http://127.0.0.1:8102`); `HOST` / `PORT` (default `0.0.0.0:8000`). On
+  Windows RAM comes from GlobalMemoryStatusEx and the OS from `platform.platform()`; `nvidia-smi` opens no console.
+  `HF_CACHE_DIR` (the Whisper revision) and `UPDATER_CTL` (no updater: no `updater` block) as before.
+- connector: `HOST` / `PORT` (default `0.0.0.0:8000`); the node name defaults to the host name.
+- translate: `OPUS_DIR` = the unpacked `opus-mt/` of the release asset `opus-mt-<opus_models_tag>.tgz` (Opus-MT
+  tc-big, CTranslate2 int8, with `.models-version`); its sha256 is a line of the release's signed `SHA256SUMS`.

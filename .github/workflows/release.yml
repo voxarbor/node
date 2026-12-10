@@ -20,14 +20,24 @@ jobs:
         run: python3 .github/release_manifest.py "${{ github.ref_name }}" > manifest.json && cat manifest.json
       - name: sign
         run: cosign sign-blob --yes --bundle manifest.json.sigstore.json manifest.json
+      # nodes without Docker (VoxArbor Desktop) take the Opus-MT models from the release: the same files the
+      # models image copies into /cache/opus-mt (+ .models-version), from the image the signed manifest names
+      - name: Opus-MT models archive (opus-mt-<tag>.tgz)
+        run: |
+          t=$(python3 -c 'import json; print(json.load(open("manifest.json"))["opus_models_tag"])')
+          ref=$(python3 -c 'import json; print(json.load(open("manifest.json"))["opus_image"]["digest_ref"])')
+          docker pull -q "$ref" && docker create --name om "$ref" >/dev/null && docker cp om:/models/opus-mt ./opus-mt && docker rm om
+          echo "$t" > opus-mt/.models-version && touch opus-mt/.complete && chmod -R u=rwX,go=rX opus-mt
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf - opus-mt | gzip -n > "opus-mt-$t.tgz"
+          rm -rf opus-mt && ls -l "opus-mt-$t.tgz" && echo "OPUS_TGZ=opus-mt-$t.tgz" >> "$GITHUB_ENV"
       - name: installer and SHA256SUMS (what install.sh checks; docs/install.md shows how to verify by hand)
         run: |
           cp .env.example env.example
-          sha256sum install.sh compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example > SHA256SUMS && cat SHA256SUMS
+          sha256sum install.sh compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example "$OPUS_TGZ" > SHA256SUMS && cat SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - name: release assets
         env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Опис релізу буде додано."
           gh release upload "$TAG" compose.yaml compose.gpu.yaml Caddyfile prune.sh manifest.json manifest.json.sigstore.json \
-            install.sh env.example SHA256SUMS SHA256SUMS.sigstore.json --clobber
+            install.sh env.example SHA256SUMS SHA256SUMS.sigstore.json "$OPUS_TGZ" --clobber

@@ -52,4 +52,23 @@ except Exception:  # noqa: BLE001  the rest of the answer needs real services; o
     pass
 assert _t.time() - t0 < 4.5, f"services probed one after another: {_t.time() - t0:.1f} s"
 print("#86 services probed in parallel ok")
+# node without Docker (VoxArbor Desktop, 0.18.18): only the services it runs, no KeyError, Windows host facts
+import importlib.util as _iu
+os.environ.update(ENABLED_SERVICES="stt,diarize", DIARIZE_URL="")
+spec2 = _iu.spec_from_file_location("ni2", spec.origin)
+ni2 = _iu.module_from_spec(spec2); spec2.loader.exec_module(ni2)
+assert list(ni2.SERVICES) == ["stt"], ni2.SERVICES          # listed, and diarize's URL is empty
+ni2.get = lambda url, auth=True, timeout=5: (_ for _ in ()).throw(OSError("down"))
+info = ni2.static_info()                                     # was KeyError 'tts' without tts in SERVICES
+assert info["tts"]["error"] == "LookupError" and info["translate"]["error"] == "LookupError", info
+ni2.WINDOWS = True
+ni2._windows_memory = lambda: {"MemTotal": 16 * 1024 ** 3, "MemAvailable": 8 * 1024 ** 3}
+real_open = open
+ni2.open = lambda f, *a, **k: (_ for _ in ()).throw(OSError("no /proc")) if str(f).startswith("/proc") else real_open(f, *a, **k)
+ni2._HW.clear()
+h = ni2.host()
+assert h["ram_total_gb"] == 16.0 and h["ram_available_gb"] == 8.0 and h["os"], h
+for k in ("ENABLED_SERVICES", "DIARIZE_URL"):
+    os.environ.pop(k)
+print("no Docker: ENABLED_SERVICES / empty URL, static_info without tts, Windows RAM and OS ok")
 print("NODE INFO OK")

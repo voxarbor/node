@@ -9,7 +9,7 @@ import os
 import re
 from collections import OrderedDict
 
-OPUS_DIR = "/cache/opus-mt"
+OPUS_DIR = os.environ.get("OPUS_DIR", "/cache/opus-mt")  # a node without Docker points it at its unpacked opus-mt-<tag>.tgz
 OPUS_TO_UK = {  # source ISO -> Opus-MT tc-big pair (target token >>ukr<<)
     "en": "en-zle", "de": "de-zle", "ru": "zle-zle", "be": "zle-zle", "pl": "zlw-zle", "cs": "zlw-zle",
     "sk": "zlw-zle", "fr": "fr-zle", "es": "es-zle", "it": "it-zle", "pt": "pt-zle",

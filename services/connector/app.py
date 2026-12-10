@@ -15,6 +15,7 @@ import os
 import random
 import re
 import secrets
+import socket
 import ssl
 import struct
 import time
@@ -32,7 +33,7 @@ COORDINATOR_URL = os.environ.get("COORDINATOR_URL", "").strip().rstrip("/")
 GATEWAY = os.environ.get("GATEWAY_URL", "http://gateway:8080")
 LOCAL_TOKEN = os.environ.get("API_KEY", "")  # the node's own gateway token (NODE_TOKEN); never sent to the coordinator
 JOIN_CODE = os.environ.get("NODE_JOIN_CODE", "").strip()
-NODE_NAME = os.environ.get("NODE_NAME", "").strip() or os.uname().nodename
+NODE_NAME = os.environ.get("NODE_NAME", "").strip() or socket.gethostname()  # os.uname() does not exist on Windows
 MAX_STREAMS = 1 if os.environ.get("NODE_MODE") == "gentle" else int(os.environ.get("CONNECT_MAX_STREAMS", "16"))  # gentle: one task at a time
 INSECURE = os.environ.get("CONNECT_INSECURE_TLS", "") == "1"
 STATE_DIR = os.environ.get("CONNECT_STATE_DIR", "/state")
@@ -735,7 +736,7 @@ async def main() -> None:
     app["http"] = aiohttp.ClientSession()
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    await web.TCPSite(runner, "0.0.0.0", 8000).start()
+    await web.TCPSite(runner, os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8000"))).start()
     await main_loop()
     await asyncio.Event().wait()
 
