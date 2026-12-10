@@ -5,6 +5,7 @@ stress marks, IPA (ipa_uk), then the acoustic model. Engines: "styletts2" (multi
 import glob
 import json
 import os
+import tempfile
 import re
 import time
 import functools
@@ -135,7 +136,7 @@ def _cached_first(load):
         constants.HF_HUB_OFFLINE = False
 
 
-CANCEL_DIR = "/tmp/tts-cancel"  # the API process drops a file named after a call's token when its client is gone
+CANCEL_DIR = os.path.join(tempfile.gettempdir(), "tts-cancel")  # the API process drops a file named after a call's token when its client is gone
 _call_token: str | None = None
 
 
@@ -163,7 +164,7 @@ def cancelled() -> bool:
     return bool(_call_token) and os.path.exists(os.path.join(CANCEL_DIR, _call_token))
 
 
-DEVICE_FILE = "/tmp/tts-device"  # the device the worker really uses, read by /health (the API process stays torch-free)
+DEVICE_FILE = os.path.join(tempfile.gettempdir(), "tts-device")  # the device the worker really uses, read by /health (the API process stays torch-free)
 
 
 def device() -> str:

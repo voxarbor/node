@@ -4,12 +4,14 @@ both ONNX, CPU) and per-speaker pitch for gender. Stopping the process frees the
 from __future__ import annotations
 
 import os
+import tempfile
 
 import numpy as np
 
 SR = 16000
 SEG_MODEL = os.environ.get("DIARIZE_SEG_MODEL", "/models/segmentation/model.onnx")
 EMB_MODEL = os.environ.get("DIARIZE_EMB_MODEL", "/models/embedding.onnx")
+DEVICE_FILE = os.path.join(tempfile.gettempdir(), "diarize-device")  # TMPDIR; /tmp on Linux
 THREADS = (lambda n: max(1, n // 2) if os.environ.get("NODE_MODE") == "gentle" else n)(int(os.environ.get("DIARIZE_THREADS", "4")))  # NODE_MODE=gentle: half
 THRESHOLD = float(os.environ.get("DIARIZE_THRESHOLD", "0.5"))
 FEMALE_HZ, MALE_HZ = 165.0, 150.0  # pitch fallback: median F0 above / below -> female / male
@@ -75,7 +77,7 @@ def init() -> None:
     import sherpa_onnx  # noqa: F401  (loaded in the worker only)
 
     try:
-        with open("/tmp/diarize-device", "w") as f:  # read by /health (the API process stays torch-free)
+        with open(DEVICE_FILE, "w") as f:  # read by /health (the API process stays torch-free)
             f.write(device())
     except OSError:
         pass

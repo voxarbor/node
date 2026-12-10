@@ -99,7 +99,7 @@ async def _run(fn, *args):
 @app.get("/health")
 async def health() -> dict:
     try:  # the device the worker really uses (known once it started), else what was asked for
-        dev = open("/tmp/diarize-device").read().strip()
+        dev = open(worker.DEVICE_FILE).read().strip()
     except OSError:
         dev = os.environ.get("DIARIZE_DEVICE", "cpu") if worker.ENGINE == "pyannote" else "cpu"
     return {"status": "ok", "loaded": _pool is not None, "idle_ttl": IDLE_TTL, "sessions": len(_sessions),

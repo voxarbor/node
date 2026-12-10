@@ -437,6 +437,8 @@ The services also run as plain processes (Windows included); the Docker node nee
   Windows RAM comes from GlobalMemoryStatusEx and the OS from `platform.platform()`; `nvidia-smi` opens no console.
   `HF_CACHE_DIR` (the Whisper revision) and `UPDATER_CTL` (no updater: no `updater` block) as before.
 - connector: `HOST` / `PORT` (default `0.0.0.0:8000`); the node name defaults to the host name.
+- tts: `HOST` / `PORT` (default `0.0.0.0:8000`); `uvicorn app:app` also starts the jobs runner (`/v1/jobs`) and the
+  idle reaper. tts and diarize keep their device and cancel files in the system temp dir (`TMPDIR`; `/tmp` on Linux).
 - translate: `OPUS_DIR` = the unpacked `opus-mt/` of the release asset `opus-mt-<opus_models_tag>.tgz` (Opus-MT
   tc-big, CTranslate2 int8, with `.models-version`); its sha256 is a line of the release's signed `SHA256SUMS`.
 - diarize (CPU): `DIARIZE_SEG_MODEL` / `DIARIZE_EMB_MODEL` = `segmentation/model.onnx` / `embedding.onnx` of the

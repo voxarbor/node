@@ -954,13 +954,18 @@ def drop_retired_voices() -> int:
     return n
 
 
-async def main() -> None:
+@app.on_event("startup")  # here, not in main(): `uvicorn app:app` (a node without Docker) needs it too
+async def _start() -> None:
     asyncio.create_task(_reaper())
     drop_retired_voices()
     asyncio.get_running_loop().run_in_executor(None, lambda: (lambda n: n and log.warning(
         "freed %.2f GB of disabled models", n / 1e9))(drop_unused_models()))
     JOBS.start()
-    servers = [uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=8000, access_log=False))]
+
+
+async def main() -> None:
+    servers = [uvicorn.Server(uvicorn.Config(app, host=os.environ.get("HOST", "0.0.0.0"),
+                                             port=int(os.environ.get("PORT", "8000")), access_log=False))]
     if ENABLE_UI:
         import ui
 
