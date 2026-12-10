@@ -3,7 +3,7 @@
   "private": true,
   "description": "Test composition for the /gen render tests (tests/test_gen.py)",
   "dependencies": {
-    "@remotion/bundler": "4.0.547",
+    "@remotion/bundler": "4.0.549",
     "remotion": "4.0.547",
     "react": "19.2.0",
     "react-dom": "19.2.0"
