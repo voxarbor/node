@@ -2,7 +2,7 @@ name: checks
 # install.sh and prune.sh run on people's PCs: shellcheck and a dry run on every change
 on:
   push:
-    paths: ["install.sh", "prune.sh", "tests/test_install.sh", "tests/test_ci.sh", ".github/changed.sh", ".github/release_manifest.py", ".github/workflows/checks.yml"]
+    paths: ["install.sh", "prune.sh", "tests/test_install.sh", "tests/test_ci.sh", "services/diarize/Dockerfile", ".github/changed.sh", ".github/release_manifest.py", ".github/workflows/checks.yml"]
   pull_request:
     paths: ["install.sh", "prune.sh", "tests/test_install.sh"]
 permissions:

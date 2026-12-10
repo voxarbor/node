@@ -30,14 +30,22 @@ jobs:
           echo "$t" > opus-mt/.models-version && touch opus-mt/.complete && chmod -R u=rwX,go=rX opus-mt
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf - opus-mt | gzip -n > "opus-mt-$t.tgz"
           rm -rf opus-mt && ls -l "opus-mt-$t.tgz" && echo "OPUS_TGZ=opus-mt-$t.tgz" >> "$GITHUB_ENV"
+      # sherpa-onnx diarization models (segmentation/model.onnx + LICENSE, embedding.onnx) as node-diarize has them in /models
+      - name: diarization models archive (diarize-models-<tag>.tgz)
+        run: |
+          ref=$(python3 -c 'import json; print([d for r, d in json.load(open("manifest.json"))["images"].items() if r.rsplit(":", 1)[0].endswith("/node-diarize")][0])')
+          docker pull -q "$ref" && docker create --name dm "$ref" >/dev/null && docker cp dm:/models ./diarize-models && docker rm dm
+          chmod -R u=rwX,go=rX diarize-models && ls -lR diarize-models
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf - diarize-models | gzip -n > "diarize-models-$GITHUB_REF_NAME.tgz"
+          rm -rf diarize-models && echo "DIARIZE_TGZ=diarize-models-$GITHUB_REF_NAME.tgz" >> "$GITHUB_ENV"
       - name: installer and SHA256SUMS (what install.sh checks; docs/install.md shows how to verify by hand)
         run: |
           cp .env.example env.example
-          sha256sum install.sh compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example "$OPUS_TGZ" > SHA256SUMS && cat SHA256SUMS
+          sha256sum install.sh compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example "$OPUS_TGZ" "$DIARIZE_TGZ" > SHA256SUMS && cat SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       - name: release assets
         env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Опис релізу буде додано."
           gh release upload "$TAG" compose.yaml compose.gpu.yaml Caddyfile prune.sh manifest.json manifest.json.sigstore.json \
-            install.sh env.example SHA256SUMS SHA256SUMS.sigstore.json "$OPUS_TGZ" --clobber
+            install.sh env.example SHA256SUMS SHA256SUMS.sigstore.json "$OPUS_TGZ" "$DIARIZE_TGZ" --clobber

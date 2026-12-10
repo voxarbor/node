@@ -1,6 +1,7 @@
 #!/bin/sh
 # CI release safety (audit #19), no network:  sh tests/test_ci.sh
 #  - .github/changed.sh sees a service change in an earlier commit of a multi-commit push (HEAD~1 alone missed it)
+#  - Dockerfiles fetch sherpa models from our release copy
 #  - .github/release_manifest.py refuses a release whose v<tag> image is not the build of the tagged commit
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -35,4 +36,7 @@ chmod +x "$T/bin/docker"
 PATH="$T/bin:$PATH" python3 release_manifest.py v9.9.9 >/dev/null || fail "a consistent release refused"
 PATH="$T/bin:$PATH" MOVED=1 python3 release_manifest.py v9.9.9 >/dev/null 2>&1 && fail "a moved v-tag was signed"
 echo "release_manifest: refuses a v-tag that is not the commit's build ok"
+# ---------- model files come from our own releases (upstream replaced the sherpa embedding in place, 2026-12-07) ----------
+grep -n 'k2-fsa/sherpa-onnx/releases/download' "$ROOT"/services/*/Dockerfile && fail "a Dockerfile fetches a model from an upstream release"
+echo "Dockerfiles: models from voxarbor/node releases ok"
 echo "CI OK"

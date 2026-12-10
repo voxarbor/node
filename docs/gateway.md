@@ -111,7 +111,7 @@ first). Real example from a test node (lists shortened with "..."; `local_ai_ver
   },
   "services": {
     "stt": {
-      "image": "ghcr.io/voxarbor/node-stt:v0.18.18",
+      "image": "ghcr.io/voxarbor/node-stt:v0.18.19",
       "available": true,
       "healthy": true,
       "loaded": null,
@@ -439,3 +439,6 @@ The services also run as plain processes (Windows included); the Docker node nee
 - connector: `HOST` / `PORT` (default `0.0.0.0:8000`); the node name defaults to the host name.
 - translate: `OPUS_DIR` = the unpacked `opus-mt/` of the release asset `opus-mt-<opus_models_tag>.tgz` (Opus-MT
   tc-big, CTranslate2 int8, with `.models-version`); its sha256 is a line of the release's signed `SHA256SUMS`.
+- diarize (CPU): `DIARIZE_SEG_MODEL` / `DIARIZE_EMB_MODEL` = `segmentation/model.onnx` / `embedding.onnx` of the
+  unpacked release asset `diarize-models-<tag>.tgz` (the same files as `/models` in `node-diarize`; sha256 in
+  `SHA256SUMS`). The two upstream files are also kept as-is in release `models-sherpa-1`, which the image build uses.
