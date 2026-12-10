@@ -9,9 +9,12 @@ import fsp from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 
 const env = process.env;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WIN = process.platform === "win32";  // VoxArbor Desktop runs gen as a plain process
 const API_KEY = env.API_KEY || "";
 const CACHE = env.GEN_CACHE_DIR || "/cache";
 const BUNDLES = path.join(CACHE, "bundles");
@@ -30,7 +33,7 @@ const PROPS_MAX = 256 * 1024;
 const REMOTION = JSON.parse(fs.readFileSync(new URL("./node_modules/remotion/package.json", import.meta.url))).version;
 // older Remotion versions rendered during a transition, each in /app/versions/<v> with its own npm ci (none now;
 // 4.0.545 was removed in gen 0.3.0)
-const VERSIONS_DIR = new URL("./versions/", import.meta.url).pathname;
+const VERSIONS_DIR = path.join(HERE, "versions");
 const OLDER = (() => { try { return fs.readdirSync(VERSIONS_DIR).filter((v) => /^\d+\.\d+\.\d+$/.test(v)); } catch { return []; } })();
 const VERSIONS = [REMOTION, ...OLDER.filter((v) => v !== REMOTION)];
 const remotionDir = (v) => (v && v !== REMOTION ? path.join(VERSIONS_DIR, v) : null);
@@ -76,6 +79,11 @@ const jobs = new Map();      // id -> job
 // audit #38: a job POSTed with lease_s is canceled when the coordinator has not asked about it (status, its files)
 // for that long: a part it gave to another node does not keep rendering here. Finished files are left to the TTL.
 const LEASE_MAX_S = 86400;
+// render.mjs and its Chrome: its process group (detached), on Windows the process tree
+function killTree(pid) {
+  if (WIN) spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+  else { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } }
+}
 const touch = (j) => { j.seen = now(); };
 const queue = [];            // ids waiting
 let running = null;          // the job being worked on
@@ -99,7 +107,7 @@ async function ttsBusy() {
 
 function gpuUtil() {
   return new Promise((resolve) => execFile("nvidia-smi", ["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-    { timeout: 3000 }, (err, stdout) => resolve(err ? null : Math.max(...stdout.trim().split("\n").map(Number)))));
+    { timeout: 3000, windowsHide: true }, (err, stdout) => resolve(err ? null : Math.max(...stdout.trim().split("\n").map(Number)))));
 }
 
 // someone else loads the machine (the owner at the PC): sampled only while gen itself is idle
@@ -190,7 +198,7 @@ function remotionVersionIn(dir) {  // from package.json or package-lock.json ins
 }
 
 function run(cmd, args) {
-  return new Promise((resolve, reject) => execFile(cmd, args, { maxBuffer: 1 << 20 }, (err, _o, stderr) =>
+  return new Promise((resolve, reject) => execFile(cmd, args, { maxBuffer: 1 << 20, windowsHide: true }, (err, _o, stderr) =>
     err ? reject(new Error(`${cmd}: ${String(stderr || err.message).slice(0, 300)}`)) : resolve()));
 }
 
@@ -203,7 +211,7 @@ async function download(url, dest, job) {  // -> sha256 hex of what was written
     await new Promise((resolve, reject) => {
       const p = spawn("curl", ["-fsS", "--retry", "5", "--retry-all-errors", "--retry-delay", "3",
                                "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "120",
-                               "-H", `@${hdr}`, "-o", dest, url], { stdio: ["ignore", "ignore", "pipe"] });
+                               "-H", `@${hdr}`, "-o", dest, url], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
       job.fetch_proc = p;
       let err = "";
       p.stderr.on("data", (d) => { err = (err + d).slice(-500); });
@@ -259,7 +267,8 @@ async function ensureBundle(job) {
   const head = Buffer.alloc(4);
   const fd = await fsp.open(tmp); await fd.read(head, 0, 4, 0); await fd.close();
   try {  // audit #11: a failed or too large unpack leaves nothing behind and is reported as such
-    if (head[0] === 0x50 && head[1] === 0x4b) await run("unzip", ["-q", tmp, "-d", work]);
+    if (WIN) await run("tar", ["-xf", tmp, "-C", work]);  // Windows tar is bsdtar: zip and tar alike
+    else if (head[0] === 0x50 && head[1] === 0x4b) await run("unzip", ["-q", tmp, "-d", work]);
     else await run("tar", ["-xf", tmp, "-C", work, "--no-same-owner", "--no-same-permissions"]);
     // a link could point the page outside the bundle (/cache/out, /ctl): a bundle with one is refused (Fable #8)
     if ((await fsp.readdir(work, { recursive: true, withFileTypes: true })).some((d) => d.isSymbolicLink()))
@@ -373,9 +382,11 @@ async function work(job) {
   job.status = "running";
   const t0 = now();
   const res = await new Promise((resolve) => {
-    const p = spawn("nice", ["-n", "10", process.execPath, new URL("./render.mjs", import.meta.url).pathname],
-                    { stdio: ["pipe", "pipe", "pipe"], detached: true,
+    const renderArgs = [process.execPath, path.join(HERE, "render.mjs")];
+    const p = spawn(WIN ? renderArgs[0] : "nice", WIN ? renderArgs.slice(1) : ["-n", "10", ...renderArgs],
+                    { stdio: ["pipe", "pipe", "pipe"], detached: !WIN, windowsHide: true,
                       env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "API_KEY")) });  // the bundle's JS never sees the node token (Fable #8)
+    if (WIN) { try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* gone */ } }
     job.proc = p;
     let buf = "", stderr = "", last = null;
     p.stdout.on("data", (d) => {
@@ -398,7 +409,7 @@ async function work(job) {
     const watch = setInterval(async () => {  // the output grows: stop before the disk is full (audit #11)
       if ((await diskFreeGB(OUT).catch(() => Infinity)) < MIN_FREE_GB / 2) {
         job.disk_full = true;
-        try { process.kill(-p.pid, "SIGKILL"); } catch { /* gone */ }
+        killTree(p.pid);
       }
     }, 5000);
     p.on("close", (code) => { clearInterval(watch); resolve({ code, last, stderr }); });
@@ -441,7 +452,7 @@ function cancel(job) {
   job.status = "canceled"; job.ended = now();
   if (job.fetch_proc) { try { job.fetch_proc.kill("SIGKILL"); } catch { /* gone */ } }
   const i = queue.indexOf(job.id); if (i >= 0) queue.splice(i, 1);
-  if (job.proc) { try { process.kill(-job.proc.pid, "SIGKILL"); } catch { /* gone */ } }  // render.mjs and its Chrome
+  if (job.proc) killTree(job.proc.pid);
 }
 
 async function drop(job) {
@@ -569,4 +580,4 @@ setInterval(async () => {  // results the coordinator did not fetch and delete
 fs.rmSync(OUT, { recursive: true, force: true });  // parts of a previous run are of no use (the coordinator retries)
 for (const d of (() => { try { return fs.readdirSync(BUNDLES); } catch { return []; } })())  // half-done downloads, unpacks
   if (/^\.[0-9a-f]{64}\.\d+\.(part|dir)$/.test(d)) fs.rmSync(path.join(BUNDLES, d), { recursive: true, force: true });
-server.listen(8000, "0.0.0.0", () => log(`gen ${VERSION}: remotion ${VERSIONS.join(" + ")}, ${DEVICE}, gl ${GL_DEFAULT}, ${CORES} of ${HOST_CORES} cores, ${(memBytes() / 1e9).toFixed(1)} GB, ${CONCURRENCY} render threads by default`));
+server.listen(Number(env.PORT || 8000), env.HOST || "0.0.0.0", () => log(`gen ${VERSION}: remotion ${VERSIONS.join(" + ")}, ${DEVICE}, gl ${GL_DEFAULT}, ${CORES} of ${HOST_CORES} cores, ${(memBytes() / 1e9).toFixed(1)} GB, ${CONCURRENCY} render threads by default`));

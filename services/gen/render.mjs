@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
 let input = "";
@@ -13,12 +13,13 @@ const job = JSON.parse(input);
 const chromiumOptions = { gl: job.gl || null };
 // the renderer of the bundle's Remotion version: the newest in /app/node_modules, older ones in /app/versions/<v>
 // (a transition: both render with the same Chrome Headless Shell, downloaded once by the newest)
-const root = job.remotion_dir || new URL(".", import.meta.url).pathname;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const root = job.remotion_dir || HERE;
 const { renderMedia, selectComposition } = await import(
-  pathToFileURL(createRequire(root + "/package.json").resolve("@remotion/renderer")).href);
-const SHELLS = new URL("./node_modules/.remotion/chrome-headless-shell", import.meta.url).pathname;
+  pathToFileURL(createRequire(path.join(root, "package.json")).resolve("@remotion/renderer")).href);
+const SHELLS = path.join(HERE, "node_modules", ".remotion", "chrome-headless-shell");
 const found = (() => { try { return fs.readdirSync(SHELLS, { recursive: true }); } catch { return []; } })()
-  .find((f) => path.basename(f) === "chrome-headless-shell" && fs.statSync(path.join(SHELLS, f)).isFile());
+  .find((f) => ["chrome-headless-shell", "chrome-headless-shell.exe"].includes(path.basename(f)) && fs.statSync(path.join(SHELLS, f)).isFile());
 const browserExecutable = found ? path.join(SHELLS, found) : null;  // null: the renderer finds or fetches its own
 
 try {
