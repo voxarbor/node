@@ -72,3 +72,13 @@ for k in ("ENABLED_SERVICES", "DIARIZE_URL"):
     os.environ.pop(k)
 print("no Docker: ENABLED_SERVICES / empty URL, static_info without tts, Windows RAM and OS ok")
 print("NODE INFO OK")
+
+fr = {"available": True, "device": "cuda", "revision": "drbaph/FireRedTTS3-bf16", "license": "apache-2.0",
+      "settings": {"type": "object", "x-voices": "ref", "properties": {"seed": {"type": "integer"}}}}
+tts = {"available": True, "healthy": True, "engines": {"holos": {}, "fireredtts3": {}}, "fireredtts3": fr}
+m = {x["id"]: x for x in ni.models({"tts": tts})}
+assert m["fireredtts3"]["settings"]["x-voices"] == "ref" and m["fireredtts3"]["available"] is True, m["fireredtts3"]
+assert m["fireredtts3"]["device"] == "cuda" and m["fireredtts3"]["vram_gb"] == 10.0, m["fireredtts3"]
+assert not {x["id"] for x in ni.models({"tts": dict(tts, engines={"holos": {}})})} & {"fireredtts3"}
+assert ni.models({"tts": dict(tts, fireredtts3=dict(fr, available=False))})[1]["available"] is False
+print("fireredtts3 model ok")

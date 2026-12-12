@@ -223,7 +223,7 @@ STT_SETTINGS = {"type": "object", "additionalProperties": False, "properties": {
     "hotwords": {"type": "string", "maxLength": 500,
                  "description": "words to prefer (names, game terms), space-separated"}}}
 # VRAM a model needs on a GPU, rough estimates (0 on CPU); not limits
-VRAM_GB = {"holos": 1.5, "styletts2": 1.5, "whisper": 2.0, "pyannote-community-1": 1.0}
+VRAM_GB = {"fireredtts3": 10.0, "holos": 1.5, "styletts2": 1.5, "whisper": 2.0, "pyannote-community-1": 1.0}
 
 
 def _whisper_id(model: str) -> str:
@@ -257,6 +257,12 @@ def models(services: dict) -> list[dict]:
             add("holos", "tts", "holos", "tts", tts, at("patriotyk/HolosTTS", tts.get("model_revision")), "mit")
         if "styletts2" in engines:
             add("styletts2", "tts", "styletts2", "tts", tts, "patriotyk/styletts2-ukrainian", "mit")
+        fr = tts.get("fireredtts3")  # ComfyUI with the FireRedTTS3 nodes behind node-tts (VoxArbor Desktop plugin)
+        if "fireredtts3" in engines and fr:
+            add("fireredtts3", "tts", "fireredtts3", "tts", dict(tts, available=fr.get("available"), healthy=True),
+                fr.get("revision"), fr.get("license", "apache-2.0"), device=fr.get("device", "cuda"),
+                vram=VRAM_GB["fireredtts3"])
+            out[-1]["settings"] = fr.get("settings") or NO_SETTINGS
     stt = services.get("stt") or {}
     if "available" in stt and stt.get("model"):
         add(_whisper_id(stt["model"]), "stt", "faster-whisper", "stt", stt, at(stt["model"], stt.get("model_revision")),
@@ -326,6 +332,8 @@ def _probe(name: str, url: str, st: dict) -> dict:
                                    if mi.get("stress") == "accentuk" else mi.get("stress")),
                      verbalizer=mi.get("verbalizer"))
             s["features"] = h.get("features", [])
+            if h.get("fireredtts3"):  # its ComfyUI: up, revision, settings schema
+                s["fireredtts3"] = h["fireredtts3"]
             s["perf"] = h.get("perf")   # audio seconds synthesized per second of work, last hour
             s.update(jobs=h.get("jobs"), **{k: v for k, v in st.get("tts", {}).items()})
             try:  # lets a coordinator check cheaply that this node's stress lexicon matches its source
@@ -338,7 +346,7 @@ def _probe(name: str, url: str, st: dict) -> dict:
                 cv = get(f"{url}/v1/voices/custom", timeout=5)
                 s["voice_create"] = {"zero_shot": cv.get("zero_shot", True), "finetune": cv.get("finetune", False)}
                 s["custom_voices"] = {k: v.get("sha256") for k, v in cv.get("voices", {}).items()}
-                # which model each voice belongs to (holos); custom_voices keeps {id: sha256}
+                # which model each voice belongs to (holos | fireredtts3); custom_voices keeps {id: sha256}
                 s["custom_voice_models"] = {k: v.get("model", "holos") for k, v in cv.get("voices", {}).items()}
             except Exception:  # an older TTS image
                 s["voice_create"] = {"zero_shot": False, "finetune": False}

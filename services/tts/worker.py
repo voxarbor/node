@@ -23,7 +23,11 @@ MODEL_REPOS = {
 HOLOS_DIR = os.environ.get("HOLOS_DIR", "/opt/holos")  # holos.pt, voices.pt, voices.json, voice_encoder.pt
 # Engines on offer: HolosTTS by default; StyleTTS2 is opt-in (its preset voices are named after real narrators:
 # check the rights before using them publicly). TTS_ENGINES="holos,styletts2" enables both.
-ENGINES = tuple(e for e in os.environ.get("TTS_ENGINES", "holos").replace(" ", "").split(",") if e in ("holos", "styletts2")) or ("holos",)
+# FireRedTTS3 (VoxArbor Desktop plugin comfyui-fireredtts3): synthesis by a local ComfyUI running the custom nodes
+# Saganaki22/FireRedTTS3-ComfyUI; it exists only with FIRERED_COMFY_URL (Desktop sets it and adds it to TTS_ENGINES).
+FIRERED_URL = os.environ.get("FIRERED_COMFY_URL", "").rstrip("/")
+_KNOWN = ("holos", "styletts2") + (("fireredtts3",) if FIRERED_URL else ())
+ENGINES = tuple(e for e in os.environ.get("TTS_ENGINES", "holos").replace(" ", "").split(",") if e in _KNOWN) or ("holos",)
 DEFAULT_ENGINE = os.environ.get("TTS_DEFAULT_ENGINE", "holos")
 # Favorite voices per engine, in order (the first is the default): "alias=Voice;alias=Voice;...".
 # voice="male"/"male2"/"female"/... picks them; omitted = "male".
@@ -35,7 +39,30 @@ def _favorites(env: str, default: str) -> dict[str, str]:
 ALIASES = {
     "styletts2": _favorites("TTS_VOICES_STYLETTS2", "male=Денис Денисенко;male2=Матвій Ніколаєв;female=Марина Панас"),
     "holos": _favorites("TTS_VOICES_HOLOS", "male=Speaker_1;male2=Speaker_36;male3=Speaker_56;female=Speaker_12;female2=Speaker_30"),
+    "fireredtts3": {},  # no preset voices: the base model only clones a recording (custom voices)
 }
+# What /v1/audio/speech "settings" takes for model fireredtts3 (JSON Schema, published in /capabilities models): the
+# generation inputs of the node FireRedTTS3VoiceClone (same ranges and defaults) plus speed. "x-voices": "ref": its
+# voices are made from a recording and its text (PUT /v1/voices/custom with ref_audio, ref_text).
+FIRERED_SETTINGS = {"type": "object", "additionalProperties": False, "x-voices": "ref", "properties": {
+    "n_timesteps": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10, "title": "Кроки", "x-audio": True,
+                    "description": "flow-matching steps per audio patch: more is slower, rarely better"},
+    "inference_cfg": {"type": "number", "minimum": 0, "maximum": 4, "default": 2.0, "title": "Точність до голосу",
+                      "x-audio": True, "description": "classifier-free guidance of the flow head; 0 turns it off"},
+    "stop_threshold": {"type": "number", "minimum": 0.05, "maximum": 0.95, "default": 0.5, "title": "Поріг кінця",
+                       "x-audio": True, "description": "stop-token probability that ends a sentence; higher allows "
+                                                       "longer audio"},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647, "default": 42, "title": "Зерно (0 — випадкове)",
+             "x-audio": True, "description": "0: random; the same seed gives the same audio"},
+    "speed": {"type": "number", "minimum": 0.5, "maximum": 1.5, "default": 1.0, "title": "Швидкість", "x-audio": True,
+              "description": "tempo (time-stretch after synthesis), times the request's speed"}}}
+FIRERED_GEN_KEYS = ("n_timesteps", "inference_cfg", "stop_threshold", "seed")  # what FireRedTTS3VoiceClone takes
+# FireRedTTS3LoadModel: the bf16 weights the plugin installs under ComfyUI/models/fireredtts3/drbaph_FireRedTTS3-bf16,
+# base variant (cloning with a language tag; instruct clones only Chinese/English); never downloads by itself
+FIRERED_LOADER = {"repo": "FireRedTTS3-bf16", "variant": "fireredtts3_base", "dtype": "auto", "device": "auto",
+                  "attention": "sdpa", "download_if_missing": False}
+FIRERED_TIMEOUT = 1800  # s for one prompt: the first one loads ~7 GB of weights; ComfyUI may be busy with others
+FIRERED_RETRY_S = 20  # s a restarting ComfyUI may not answer before a call is 503
 STRESS = os.environ.get("TTS_STRESS", "accentuk")  # accentuk | word-stress
 ACCENTUK_MODE = os.environ.get("ACCENTUK_MODE", "light")  # light (CT2 INT8) | full (FP32 + spaCy TRF)
 VERBALIZER = os.environ.get("TTS_VERBALIZER", "accentuk")  # accentuk (span model) | m2m100 (seq2seq, slower)
@@ -67,13 +94,16 @@ def _holos_voice_names() -> tuple[str, ...]:
 
 def voice_names(engine: str = "styletts2") -> list[str]:
     """Preset voices, read from files only (no ML imports: the API process calls this)."""
+    if engine == "fireredtts3":
+        return []
     if engine == "holos":
         return list(_holos_voice_names())
     return _uk_sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(VOICES_DIR, "*.pt")))
 
 
-# Custom Holos voices (zero-shot, from a reference recording): one JSON file per voice {id, name, gender, vector[256],
-# sha256, consent_ref, created}; installed by the coordinator with PUT /v1/voices/custom/{id}. Requests use "custom:<id>".
+# Custom voices (zero-shot, from a reference recording): one JSON file per voice {id, model, name, gender, sha256,
+# consent_ref, created} plus a Holos vector[256], or for fireredtts3 ref_text and the recording <id>.wav next to it;
+# installed by the coordinator with PUT /v1/voices/custom/{id}. Requests use "custom:<id>".
 CUSTOM_DIR = os.environ.get("TTS_CUSTOM_VOICES", "/cache/custom-voices")
 
 
@@ -97,7 +127,7 @@ def custom_vector(voice_id: str) -> list[float]:
 
 
 def custom_model(voice_id: str) -> str | None:
-    """the model a custom voice belongs to ("holos": a vector); None if there is none"""
+    """the model a custom voice belongs to ("holos": a vector, "fireredtts3": a recording); None if there is none"""
     try:
         return json.load(open(os.path.join(CUSTOM_DIR, f"{voice_id}.json"), encoding="utf-8")).get("model", "holos")
     except (OSError, ValueError):
@@ -115,6 +145,8 @@ def resolve_voice(engine: str, voice: str | None) -> str:
             raise ValueError(f"custom voice {voice[7:]!r} belongs to model {owner}: use model {owner}")
         return voice
     names = voice_names(engine)
+    if not names:
+        raise ValueError(f"model {engine} has only custom voices: voice custom:<id>; see GET /v1/voices")
     voice = ALIASES.get(engine, {}).get(voice.lower()) or voice
     if voice not in names:
         raise ValueError(f"unknown {engine} voice {voice!r}; see GET /v1/voices")
@@ -394,14 +426,144 @@ def _holos():
     return _holos_model
 
 
+class Unavailable(Exception):
+    """a backend service (the local ComfyUI of fireredtts3) does not answer: the API maps it to 503"""
+
+
+def _comfy(path: str, body: bytes | None = None, ctype: str = "application/json", timeout: float = 30) -> bytes:
+    """One call to ComfyUI; it restarting or down (refused, reset, timeout) for FIRERED_RETRY_S -> Unavailable."""
+    import urllib.error
+    import urllib.request
+
+    deadline = time.monotonic() + FIRERED_RETRY_S
+    while True:
+        req = urllib.request.Request(FIRERED_URL + path, body, {"Content-Type": ctype} if body is not None else {},
+                                     method="POST" if body is not None else "GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
+            if time.monotonic() > deadline:
+                raise Unavailable(f"fireredtts3: ComfyUI unavailable: {getattr(exc, 'reason', exc)}") from None
+            time.sleep(2)
+
+
+_firered_uploaded: set[str] = set()  # names this worker process put into ComfyUI's input folder
+
+
+def firered_upload(voice_id: str) -> str:
+    """The voice's recording into ComfyUI's input/voxarbor/ (POST /upload/image takes any file); its LoadAudio name.
+    Named by the voice's sha256: a replaced voice gets a new file, an unchanged one is sent once per worker."""
+    import uuid
+
+    rec = json.load(open(os.path.join(CUSTOM_DIR, f"{voice_id}.json"), encoding="utf-8"))
+    fname = f"{voice_id}-{rec['sha256'][:16]}.wav"
+    if fname not in _firered_uploaded:
+        wav = open(os.path.join(CUSTOM_DIR, f"{voice_id}.wav"), "rb").read()
+        b = uuid.uuid4().hex
+        body = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                        for k, v in (("type", "input"), ("subfolder", "voxarbor"), ("overwrite", "true")))
+        body += (f'--{b}\r\nContent-Disposition: form-data; name="image"; filename="{fname}"\r\n'
+                 f"Content-Type: audio/wav\r\n\r\n").encode() + wav + f"\r\n--{b}--\r\n".encode()
+        _comfy("/upload/image", body, f"multipart/form-data; boundary={b}", timeout=60)
+        _firered_uploaded.add(fname)
+    return f"voxarbor/{fname}"
+
+
+def firered_workflow(text: str, ref: str, ref_text: str, settings: dict | None) -> dict:
+    """ComfyUI API-format prompt: load model -> clone the reference voice (Ukrainian, no text normalization: the
+    node verbalizes itself) -> PreviewAudio (a FLAC in ComfyUI's temp folder, cleared when ComfyUI starts)."""
+    gen = {k: FIRERED_SETTINGS["properties"][k]["default"] for k in FIRERED_GEN_KEYS}
+    gen.update({k: v for k, v in (settings or {}).items() if k in FIRERED_GEN_KEYS})
+    return {
+        "1": {"class_type": "FireRedTTS3LoadModel", "inputs": dict(FIRERED_LOADER)},
+        "2": {"class_type": "LoadAudio", "inputs": {"audio": ref}},
+        "3": {"class_type": "FireRedTTS3VoiceClone", "inputs": {
+            "firered_model": ["1", 0], "prompt_audio": ["2", 0], "text": text, "prompt_text": ref_text,
+            "language": "Ukrainian", **gen, "max_audio_seconds": 64.0, "do_tn": False, "do_split": True,
+            "cross_fade_ms": 50.0}},
+        "4": {"class_type": "PreviewAudio", "inputs": {"audio": ["3", 0]}},
+    }
+
+
+def _firered_speak(text: str, voice_id: str, settings: dict | None):
+    """One text piece through ComfyUI -> float32 mono PCM at 24 kHz. The worker runs one call at a time, so the
+    node sends ComfyUI one prompt at a time; a cancelled call interrupts it."""
+    import io
+    import urllib.error
+    import urllib.parse
+
+    import numpy as np
+    import soundfile as sf
+
+    ref_text = json.load(open(os.path.join(CUSTOM_DIR, f"{voice_id}.json"), encoding="utf-8"))["ref_text"]
+    for attempt in (0, 1):
+        ref = firered_upload(voice_id)
+        body = json.dumps({"prompt": firered_workflow(text, ref, ref_text, settings), "client_id": "voxarbor-node"})
+        try:
+            pid = json.loads(_comfy("/prompt", body.encode()))["prompt_id"]
+            break
+        except urllib.error.HTTPError as exc:
+            msg = exc.read().decode(errors="replace")
+            if attempt == 0 and exc.code == 400 and ref in msg:  # ComfyUI lost the file (another install, cleanup)
+                _firered_uploaded.discard(ref.split("/", 1)[1])
+                continue
+            raise RuntimeError(f"fireredtts3: ComfyUI rejected the prompt: HTTP {exc.code}: {msg[:300]}") from None
+    deadline = time.monotonic() + FIRERED_TIMEOUT
+    while True:
+        h = json.loads(_comfy(f"/history/{pid}")).get(pid)
+        if h:  # in the history once it finished (done or failed)
+            break
+        if cancelled() or time.monotonic() > deadline:
+            _comfy("/queue", json.dumps({"delete": [pid]}).encode())  # still waiting: dropped
+            _comfy("/interrupt", json.dumps({"prompt_id": pid}).encode())  # running: stopped
+            if cancelled():
+                raise Cancelled("client gone")
+            raise RuntimeError(f"fireredtts3: no audio after {FIRERED_TIMEOUT} s")
+        time.sleep(0.3)
+    st = h.get("status") or {}
+    if st.get("status_str") == "error":
+        err = next((m[1] for m in st.get("messages", []) if m and m[0] == "execution_error"), {})
+        raise RuntimeError(f"fireredtts3: {err.get('node_type', 'ComfyUI')}: {err.get('exception_message', st)}"[:400])
+    out = (h.get("outputs") or {}).get("4", {}).get("audio") or []
+    if not out:
+        raise RuntimeError("fireredtts3: ComfyUI returned no audio")
+    f = out[0]
+    q = urllib.parse.urlencode({"filename": f["filename"], "subfolder": f.get("subfolder", ""),
+                                "type": f.get("type", "temp")})
+    audio, sr = sf.read(io.BytesIO(_comfy(f"/view?{q}", timeout=120)), dtype="float32", always_2d=False)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if sr != SAMPLE_RATE:
+        import librosa
+
+        audio = librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE)
+    return np.asarray(audio, dtype=np.float32)
+
+
 def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms: int,
-               do_verbalize: bool, engine: str = "styletts2", use_lexicon: bool = True) -> tuple[bytes, dict]:
+               do_verbalize: bool, engine: str = "styletts2", use_lexicon: bool = True,
+               settings: dict | None = None) -> tuple[bytes, dict]:
     """Returns (float32 mono PCM at 24 kHz as bytes, info)."""
     import numpy as np
-    from ipa_uk import ipa
 
     started = time.monotonic()
-    if engine == "holos":
+    firered = engine == "fireredtts3"
+    if firered:  # plain text: no stress marks or IPA (numbers are spelled out by the verbalizer)
+        voice = resolve_voice("fireredtts3", voice)
+        speed = speed * float((settings or {}).get("speed", 1.0))
+
+        def generate(ps):
+            wav = _firered_speak(ps, voice[7:], settings)
+            if speed != 1.0 and len(wav):
+                import librosa
+
+                wav = librosa.effects.time_stretch(wav, rate=speed).astype(np.float32)
+            return wav
+        group = 10 ** 6  # one prompt per piece: the clone node splits sentences itself
+    elif engine == "holos":
         holos, voice = _holos(), resolve_voice("holos", voice)
         generate = lambda ps: holos(ps, voice, speed)
         group = 100  # HolosTTS Space merges sentences up to 100 chars
@@ -436,8 +598,13 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
                 raise Cancelled("client gone")
             if not part.strip():
                 continue
-            stressed = _prepare(part, use_lexicon)
-            ps = ipa(stressed)
+            if firered:
+                stressed = ps = re.sub(r"\++", "", part).strip()
+            else:
+                from ipa_uk import ipa
+
+                stressed = _prepare(part, use_lexicon)
+                ps = ipa(stressed)
             if not ps:
                 continue
             wav = generate(ps)
@@ -466,7 +633,12 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
 
 def warmup(engine: str = DEFAULT_ENGINE) -> bool:
     """Load the engine and the text models with a tiny phrase (the UI calls it when a page opens)."""
-    synthesize("Привіт.", None, 1.0, "multi", 0, True, engine)
+    voice = None
+    if engine == "fireredtts3":  # only custom voices: warm up with the first one, if any
+        voice = next((f"custom:{k}" for k, v in custom_voices().items() if v.get("model") == engine), None)
+        if voice is None:
+            return False
+    synthesize("Привіт.", voice, 1.0, "multi", 0, True, engine)
     return True
 
 

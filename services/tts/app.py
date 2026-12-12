@@ -90,6 +90,8 @@ async def run(fn, *args, request: Request | None = None):
                 waiter.add_done_callback(lambda f: f.cancelled() or f.exception())  # its Cancelled is expected
                 raise HTTPException(499, "client disconnected")
         return await waiter
+    except worker.Unavailable as exc:  # a backend service (ComfyUI of fireredtts3) restarting or down
+        raise HTTPException(503, str(exc)) from None
     finally:
         _busy -= 1
         _last_used = time.monotonic()
@@ -145,13 +147,14 @@ def encode_stream(chunks, fmt: str, path: str) -> None:
 class SpeechRequest(BaseModel):
     text: str | None = Field(None, description="Ukrainian text; '+' after a vowel marks stress")
     input: str | None = Field(None, description="Alias of text (OpenAI /v1/audio/speech)")
-    engine: str | None = Field(None, description="'styletts2' or 'holos' (default TTS_DEFAULT_ENGINE)")
-    voice: str | None = Field(None, description="Preset name, a favorite alias (male, male2, male3, female, female2) or custom:<id> (Holos); omitted = male")
+    engine: str | None = Field(None, description="'styletts2', 'holos' or 'fireredtts3' (default TTS_DEFAULT_ENGINE)")
+    voice: str | None = Field(None, description="Preset name, a favorite alias (male, male2, male3, female, female2) or custom:<id> (a voice of the model in use); omitted = male")
     speed: float = Field(1.0, ge=0.5, le=2.0)
-    model: str = Field("multi", description="a model id from /capabilities models (holos, styletts2) picks "
+    model: str = Field("multi", description="a model id from /capabilities models (holos, styletts2, fireredtts3) picks "
                        "the engine; styletts2 only: 'multi' (31 voices) or 'single' (one male voice)")
     settings: dict | None = Field(None, description="the model's settings, by the JSON Schema in /capabilities models "
-                                                     "(none for holos and styletts2 so far)")
+                                                     "(fireredtts3: n_timesteps, inference_cfg, stop_threshold, "
+                                                     "seed, speed; none for holos and styletts2)")
     verbalize: bool = Field(False, description="Spell out numbers/abbreviations first (seq2seq model)")
     lexicon: bool = Field(True, description="false: read without any lexicon rule (stress, name, replace, regex), "
                                             "e.g. to hear a word as the automatic stress says it")
@@ -217,10 +220,26 @@ def _validate(req: SpeechRequest, max_chars: int = MAX_CHARS, formats=FORMATS) -
     return text, engine, model, voice
 
 
+def model_settings(engine: str) -> dict:
+    """JSON Schema of the settings a model accepts (published in /capabilities models)"""
+    return worker.FIRERED_SETTINGS if engine == "fireredtts3" else {"type": "object", "properties": {},
+                                                                     "additionalProperties": False}
+
+
 def _check_settings(engine: str, settings: dict | None) -> None:
-    """both TTS models have no settings yet (empty schema in /capabilities): any key is a 422"""
-    for k in settings or {}:
-        raise HTTPException(422, f"settings.{k}: not a setting of model {engine} (none)")
+    """settings against the model's schema: known keys only, types and ranges"""
+    props = model_settings(engine)["properties"]
+    for k, v in (settings or {}).items():
+        spec = props.get(k)
+        if spec is None:
+            raise HTTPException(422, f"settings.{k}: not a setting of model {engine} ({sorted(props) or 'none'})")
+        kind = spec["type"]
+        ok = (isinstance(v, int) and not isinstance(v, bool)) if kind == "integer" else \
+             (isinstance(v, (int, float)) and not isinstance(v, bool)) if kind == "number" else isinstance(v, str)
+        if not ok:
+            raise HTTPException(422, f"settings.{k}: {kind} expected")
+        if kind != "string" and not (spec.get("minimum", v) <= v <= spec.get("maximum", v)):
+            raise HTTPException(422, f"settings.{k}: {spec.get('minimum')}..{spec.get('maximum')}")
 
 
 def _aside_voice(req: SpeechRequest, engine: str, voice: str | None) -> str | None:
@@ -268,7 +287,7 @@ async def _synth_one(spoken: str, p: dict, request: Request | None = None):
         try:
             t0 = time.monotonic()
             out = await run(worker.synthesize, spoken, p["voice"], p["speed"], p["model"], p["pause_ms"],
-                            p["verbalize"], p["engine"], p.get("lexicon", True), request=request)
+                            p["verbalize"], p["engine"], p.get("lexicon", True), p.get("settings"), request=request)
             PERF.add(len(out[0]) / 4 / worker.SAMPLE_RATE, time.monotonic() - t0)
             return out
         except HTTPException as exc:
@@ -325,7 +344,26 @@ async def health() -> dict:
     loading = _warming is not None and not _warming.done()  # models are being loaded by /v1/warmup
     return {"status": "ok", "loaded": _pool is not None and not loading, "loading": loading, "idle_ttl": IDLE_TTL,
             "ui": ENABLE_UI, "jobs": JOBS.counts(), "busy": _busy, "queue_max": QUEUE_MAX, "device": _device(),
-            "features": FEATURES, "model_info": _model_info(), "perf": PERF.summary()}
+            "features": FEATURES, "model_info": _model_info(), "perf": PERF.summary(),
+            **({"fireredtts3": f} if (f := await asyncio.to_thread(_firered_health)) else {})}
+
+
+FIRERED_REVISION = "drbaph/FireRedTTS3-bf16 fireredtts3_base via Saganaki22/FireRedTTS3-ComfyUI"
+_firered_state = {"at": 0.0, "ok": False}
+
+
+def _firered_health() -> dict | None:
+    """ComfyUI up with the FireRedTTS3 nodes? (cached 10 s; /health is polled by node-info every 30 s)"""
+    if "fireredtts3" not in worker.ENGINES:
+        return None
+    if time.monotonic() - _firered_state["at"] > 10:
+        try:  # {} when ComfyUI runs without the custom nodes
+            ok = bool(json.loads(worker._comfy("/object_info/FireRedTTS3VoiceClone", timeout=2)))
+        except Exception:
+            ok = False
+        _firered_state.update(at=time.monotonic(), ok=ok)
+    return {"available": _firered_state["ok"], "device": os.environ.get("FIRERED_DEVICE_KIND", "cuda"),
+            "revision": FIRERED_REVISION, "license": "apache-2.0", "settings": worker.FIRERED_SETTINGS}
 
 
 def _model_info() -> dict:
@@ -435,7 +473,7 @@ def voices_info() -> dict:
         names = worker.voice_names(engine)
         aliases = {k: v for k, v in worker.ALIASES[engine].items() if v in names}
         favorites = list(dict.fromkeys(aliases.values()))  # in alias order, default first
-        engines[engine] = {"default": aliases.get("male") or (favorites or names)[0], "aliases": aliases,
+        engines[engine] = {"default": aliases.get("male") or (favorites or names or [None])[0], "aliases": aliases,
                            "favorites": favorites, "voices": favorites + [n for n in names if n not in favorites],
                            "meta": voice_meta(engine, names), "markup": MARKUP}
     for vid, v in worker.custom_voices().items():  # custom voices after the presets of their model
@@ -444,6 +482,11 @@ def voices_info() -> dict:
             engines[m]["voices"].append(f"custom:{vid}")
             engines[m]["meta"][f"custom:{vid}"] = {"gender": v["gender"], "label": v["name"], "name": v["name"],
                                                  "custom": True, "sha256": v["sha256"]}
+    if "fireredtts3" in engines:  # only custom voices (the first is the default); it reads plain text
+        e = engines["fireredtts3"]
+        e["default"] = e["voices"][0] if e["voices"] else None
+        e["markup"] = [m for m in MARKUP if m["id"] not in ("stress", "stress_long", "respell")]
+        e["settings"] = worker.FIRERED_SETTINGS
     if "styletts2" in engines:
         engines["styletts2"]["models"] = {"multi": "the voices above", "single": "one male narrator (voice ignored)"}
     return {"default_engine": worker.DEFAULT_ENGINE, "default_voice": engines[worker.DEFAULT_ENGINE]["default"],
@@ -501,19 +544,56 @@ async def voices_encode(request: Request, audio: UploadFile = File(...)) -> dict
 
 
 class CustomVoice(BaseModel):
-    model: str = Field("holos", pattern=r"^holos$", description="the model the voice belongs to")
+    model: str = Field("holos", pattern=r"^(holos|fireredtts3)$", description="the model the voice belongs to")
     name: str = Field(..., min_length=1, max_length=64, description="display name")
     gender: str = Field(..., pattern=r"^(male|female|child)$")
     vector: list[float] | None = Field(None, min_length=256, max_length=256,
                                        description="holos: from POST /v1/voices/encode")
+    ref_audio: str | None = Field(None, max_length=14_000_000, description="fireredtts3: base64 of a 3-30 s recording "
+                                                                          "(wav, opus, any format ffmpeg reads)")
+    ref_text: str | None = Field(None, min_length=1, max_length=1000,
+                                 description="fireredtts3: what the recording says")
     sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$",
-                        description="sha256 of the vector as 256 LE float32")
+                        description="holos: sha256 of the vector as 256 LE float32; fireredtts3: of the ref_audio bytes")
     consent_ref: str = Field(..., min_length=1, max_length=200, description="the coordinator's consent record")
+
+
+async def _ref_recording(voice_id: str, req: CustomVoice) -> None:
+    """fireredtts3: checks and stores the recording as <id>.wav (24 kHz mono 16-bit, at most 30 s)"""
+    import base64
+    import hashlib
+    import tempfile
+
+    if req.model not in worker.ENGINES:
+        raise HTTPException(409, f"model {req.model} is not enabled on this node")
+    if not req.ref_audio or not req.ref_text:
+        raise HTTPException(422, f"model {req.model}: ref_audio (base64) and ref_text are required")
+    try:
+        raw = base64.b64decode(req.ref_audio, validate=True)
+    except ValueError:
+        raise HTTPException(422, "ref_audio: not base64") from None
+    if hashlib.sha256(raw).hexdigest() != req.sha256:
+        raise HTTPException(400, "sha256 does not match the ref_audio bytes")
+    with tempfile.TemporaryDirectory(prefix="ref-") as tmp:
+        src, wav = os.path.join(tmp, "in"), os.path.join(tmp, "ref.wav")
+        open(src, "wb").write(raw)
+        p = await asyncio.create_subprocess_exec("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", src, "-t", "30",
+                                                 "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", wav,
+                                                 stderr=asyncio.subprocess.PIPE)
+        _, err = await p.communicate()
+        if p.returncode != 0 or not os.path.isfile(wav):
+            raise HTTPException(422, f"ref_audio: not a readable audio file: {err.decode(errors='replace')[-200:]}")
+        if os.path.getsize(wav) < 3 * 24000 * 2:
+            raise HTTPException(422, "ref_audio: too short, give 3-30 s (5-20 s clones best)")
+        os.makedirs(worker.CUSTOM_DIR, exist_ok=True)
+        dst = os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")  # temp dir and the cache: maybe other filesystems
+        shutil.copyfile(wav, dst + ".tmp")
+        os.replace(dst + ".tmp", dst)
 
 
 @app.put("/v1/voices/custom/{voice_id}", dependencies=[Depends(auth)])
 async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
-    """Install (or replace) a custom voice on this node; requests then use voice="custom:<id>" (engine holos)."""
+    """Install (or replace) a custom voice on this node; requests then use voice="custom:<id>" with its model."""
     import re as _re
 
     if not _re.fullmatch(VOICE_ID, voice_id):
@@ -528,9 +608,11 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
     existed = os.path.isfile(path)
     if not existed and len(worker.custom_voices()) >= CUSTOM_MAX:
         raise HTTPException(409, f"this node holds the maximum of {CUSTOM_MAX} custom voices")
-    if os.path.isfile(os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")):  # an OmniVoice recording of 0.17
+    if req.model == "fireredtts3":
+        await _ref_recording(voice_id, req)
+    elif os.path.isfile(os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")):  # was a voice with a recording before
         os.remove(os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav"))
-    fields = req.model_dump()
+    fields = req.model_dump(exclude={"ref_audio"} | ({"vector"} if req.model != "holos" else {"ref_text"}))
     rec = {"id": voice_id, **fields, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -549,7 +631,6 @@ async def voices_custom_delete(voice_id: str) -> dict:
     wav = os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")
     if os.path.isfile(wav):
         os.remove(wav)
-
     return {"id": voice_id, "status": "deleted"}
 
 
@@ -575,7 +656,7 @@ async def speech(req: SpeechRequest, request: Request) -> Response:
         else:
             t1 = time.monotonic()
             pcm, _ = await run(worker.synthesize, text, voice, speed, model, req.pause_ms, req.verbalize, engine,
-                               req.lexicon, request=request)
+                               req.lexicon, req.settings, request=request)
             PERF.add(len(pcm) / 4 / worker.SAMPLE_RATE, time.monotonic() - t1)
         return pcm
 
@@ -942,7 +1023,7 @@ def drop_retired_voices() -> int:
     """custom voices of a model this node no longer has (OmniVoice, removed 2026-11-26): the record and its recording"""
     n = 0
     for vid, v in worker.custom_voices().items():
-        if v.get("model", "holos") != "holos":
+        if v.get("model") == "omnivoice":  # fireredtts3 voices stay while its ComfyUI is off
             for ext in (".json", ".wav"):
                 try:
                     os.remove(os.path.join(worker.CUSTOM_DIR, vid + ext))

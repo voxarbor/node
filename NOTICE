@@ -19,6 +19,12 @@ Text-to-speech
   (license not stated on the model page) and the preset voices of the Space patriotyk/styletts2-ukrainian (MIT).
   OPT-IN (TTS_ENGINES=holos,styletts2), off by default: the multi-speaker preset voices are named after real
   narrators; make sure you may use them before publishing anything made with them.
+- FireRedTTS3, FireRedTeam (FireRedTeam/FireRedTTS3) - Apache-2.0; bf16 weights drbaph/FireRedTTS3-bf16 (a mirror of
+  the same weights). OPT-IN, VoxArbor Desktop only: synthesized by a local ComfyUI (GPL-3.0, a separate program)
+  with the custom nodes Saganaki22/FireRedTTS3-ComfyUI (MIT), installed by the Desktop plugin comfyui-fireredtts3;
+  node-tts only talks to it over HTTP. Its voices are clones of recordings: the operator's own voice or used with
+  the speaker's explicit consent (every custom voice carries a consent reference). The FireRedTTS3 README says its
+  zero-shot cloning is intended solely for academic research: check that before commercial use.
 - accentuk (stress and number verbalization) - Apache-2.0; ukrainian-word-stress - MIT; ipa-uk - MIT;
   stanza - Apache-2.0; spaCy and uk_core_news_sm - MIT
 - skypro1111/m2m100-ukr-verbalization (optional verbalizer) - MIT

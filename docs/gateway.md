@@ -301,7 +301,7 @@ no `models` builds the list from `services.*` as before.
 | `settings` | JSON Schema of the settings the node accepts (empty for today's models) |
 | `license` | the weights' license id |
 
-Ids today: `holos`, `styletts2`, `whisper-<name>` (from `STT_MODEL`, e.g. `whisper-large-v3-turbo`), `opus-mt`,
+Ids today: `holos`, `styletts2`, `fireredtts3` (VoxArbor Desktop with its ComfyUI plugin, below), `whisper-<name>` (from `STT_MODEL`, e.g. `whisper-large-v3-turbo`), `opus-mt`,
 `punct-uk`, `sherpa-diarize` (CPU: pyannote segmentation-3.0 +
 WeSpeaker on sherpa-onnx), `pyannote-community-1` (GPU).
 
@@ -326,6 +326,41 @@ OmniVoice (0.17.0-0.17.2, GPU, profile `omnivoice`) was removed in 0.18.0 (owner
 updater removes what a node still has: the `tts-omnivoice` container, the `omnivoice-models` volume, its image and
 `omnivoice` in `COMPOSE_PROFILES` / `TTS_ENGINES`; node-tts drops custom voices of that model. Its schema 1 fields
 simply stop appearing.
+
+## FireRedTTS3 through a local ComfyUI (tts 0.12.0, VoxArbor Desktop)
+
+Model `fireredtts3` (FireRedTTS3 by FireRedTeam, Apache-2.0; weights `drbaph/FireRedTTS3-bf16`, variant
+`fireredtts3_base`) runs in a local ComfyUI with the custom nodes Saganaki22/FireRedTTS3-ComfyUI (MIT; built
+against v0.2.5, commit c7d8c7f). VoxArbor Desktop installs it as the plugin `comfyui-fireredtts3` (ComfyUI portable,
+the nodes, the weights under `ComfyUI/models/fireredtts3/drbaph_FireRedTTS3-bf16/`) and, while the plugin runs,
+starts node-tts with `FIRERED_COMFY_URL=http://127.0.0.1:<port>` and `fireredtts3` in `TTS_ENGINES`. Without
+`FIRERED_COMFY_URL` the engine does not exist (a Docker node is unchanged). `FIRERED_DEVICE_KIND` (default `cuda`)
+is what `/capabilities` reports as its device.
+
+- Voices: only custom voices (the base model clones a recording; it has no built-in voice and voice design is
+  Chinese/English only). `PUT /tts/v1/voices/custom/{id}` with `model: "fireredtts3"`, `ref_audio` (base64 of a
+  3-30 s recording, any format ffmpeg reads; 5-20 s clones best), `ref_text` (what it says), `sha256` (of the
+  `ref_audio` bytes), `name`, `gender`, `consent_ref`. The node keeps the recording (24 kHz mono WAV) and puts it
+  into ComfyUI's `input/voxarbor/<id>-<sha256[:16]>.wav` on first use (`POST /upload/image`), again when ComfyUI
+  lost it. Deleting the voice deletes the node's copy; the file in ComfyUI's input folder stays (ComfyUI has no
+  delete). Requests without a `custom:<id>` voice: 422. `/tts/v1/voices` lists the engine with its custom voices
+  (the first is the default, `null` without any).
+- Synthesis: one ComfyUI prompt per text piece: `FireRedTTS3LoadModel` (repo `FireRedTTS3-bf16`, variant
+  `fireredtts3_base`, dtype `auto`, device `auto`, attention `sdpa`, `download_if_missing` false) ->
+  `LoadAudio` -> `FireRedTTS3VoiceClone` (language `Ukrainian`, `do_tn` false: node-tts verbalizes; `do_split` true,
+  `max_audio_seconds` 64, `cross_fade_ms` 50) -> `PreviewAudio` (FLAC in ComfyUI's temp folder). node-tts polls
+  `/history/{prompt_id}`, fetches the FLAC with `/view` and resamples it to 24 kHz mono. Plain text: `+` stress marks
+  are dropped, no IPA. The model worker runs one call at a time, so ComfyUI gets one prompt at a time; a prompt may
+  take up to 30 min (the first loads ~7 GB of weights). A cancelled call removes the prompt from ComfyUI's queue and
+  interrupts it.
+- `settings` (published in `models`, with `"x-voices": "ref"`): `n_timesteps` (1-50, 10), `inference_cfg` (0-4, 2.0),
+  `stop_threshold` (0.05-0.95, 0.5), `seed` (0-2147483647, 42; 0 random) and `speed` (0.5-1.5, 1.0: time-stretch,
+  times the request's `speed`). The request's `pause_ms` applies between pieces as for every engine.
+- ComfyUI down or restarting for 20 s: 503. A prompt ComfyUI rejects or that fails (e.g. out of VRAM): 500 with
+  ComfyUI's message. `/tts/health` has `fireredtts3` {`available` (ComfyUI answers and has the FireRedTTS3 nodes),
+  `device`, `revision`, `license`, `settings`}; node-info passes it on as `services.tts.fireredtts3` and the
+  `fireredtts3` entry of `models` (`vram_gb` 10). node-tts no longer drops custom voices of models other than
+  `holos` at start, only those of the retired OmniVoice: fireredtts3 voices stay while its ComfyUI is off.
 
 ## Settings of STT and translation (since 0.17.2)
 
@@ -439,6 +474,7 @@ The services also run as plain processes (Windows included); the Docker node nee
 - connector: `HOST` / `PORT` (default `0.0.0.0:8000`); the node name defaults to the host name.
 - tts: `HOST` / `PORT` (default `0.0.0.0:8000`); `uvicorn app:app` also starts the jobs runner (`/v1/jobs`) and the
   idle reaper. tts and diarize keep their device and cancel files in the system temp dir (`TMPDIR`; `/tmp` on Linux).
+  `FIRERED_COMFY_URL` turns on the model `fireredtts3` (above).
 - gen: `HOST` / `PORT` (default `0.0.0.0:8000`). On Windows render.mjs runs at below-normal priority (no `nice`),
   a cancel ends its tree with `taskkill /T /F`, bundles unpack with the system `tar` (zip and tar), and the renderer
   uses `chrome-headless-shell(.exe)` under `node_modules/.remotion` or finds its own. Remotion stays 4.0.547.

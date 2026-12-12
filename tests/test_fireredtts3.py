@@ -1,0 +1,264 @@
+"""fireredtts3 through node-tts against a fake ComfyUI (no GPU, no weights): the engine exists only with
+FIRERED_COMFY_URL; custom voice install (recording + text), the workflow sent to ComfyUI, the reference uploaded once
+and again when ComfyUI lost it, settings checked by the published schema, a failed prompt, cancel (the prompt is
+dropped and interrupted), ComfyUI down -> 503, delete, start-up keeps the voices. Needs fastapi, httpx, numpy,
+soundfile and ffmpeg; in the image:
+  docker run --rm -e API_KEY=x -v $PWD/services/tts:/app:ro -v $PWD/tests/test_fireredtts3.py:/t.py:ro \
+    ghcr.io/voxarbor/node-tts:<tag> python /t.py
+or with a venv: python tests/test_fireredtts3.py (finds services/tts next to tests/)."""
+import base64
+import email.parser
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import numpy as np
+import soundfile as sf
+
+SR = 24000
+
+
+class Comfy(BaseHTTPRequestHandler):
+    """The few ComfyUI routes the engine uses; state in class attributes."""
+    files: dict = {}        # "subfolder/name" -> bytes
+    uploads = 0
+    prompts: list = []
+    polls: dict = {}
+    mode = "ok"             # ok | error | hang
+    calls: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        C = Comfy
+        C.calls.append(("GET", self.path))
+        if self.path == "/object_info/FireRedTTS3VoiceClone":
+            return self.reply(200, {"FireRedTTS3VoiceClone": {"input": {}}})
+        if self.path.startswith("/history/"):
+            pid = self.path.rsplit("/", 1)[1]
+            C.polls[pid] = C.polls.get(pid, 0) + 1
+            if C.mode == "hang" or C.polls[pid] < 2:   # running for one poll, then done
+                return self.reply(200, {})
+            if C.mode == "error":
+                return self.reply(200, {pid: {"status": {"status_str": "error", "completed": False, "messages": [
+                    ["execution_start", {}], ["execution_error", {"node_type": "FireRedTTS3VoiceClone",
+                                                                  "exception_message": "CUDA out of memory"}]]},
+                                              "outputs": {}}})
+            return self.reply(200, {pid: {"status": {"status_str": "success", "completed": True, "messages": []},
+                                          "outputs": {"4": {"audio": [{"filename": "ComfyUI_temp_x.flac",
+                                                                       "subfolder": "", "type": "temp"}]}}}})
+        if self.path.startswith("/view?"):
+            assert "filename=ComfyUI_temp_x.flac" in self.path and "type=temp" in self.path, self.path
+            buf = io.BytesIO()   # 1 s stereo FLAC at 24 kHz
+            t = np.arange(SR) / SR
+            sf.write(buf, np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, axis=1), SR, format="FLAC")
+            return self.reply(200, buf.getvalue(), "audio/flac")
+        self.reply(404, {})
+
+    def do_POST(self):
+        C = Comfy
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        C.calls.append(("POST", self.path))
+        if self.path == "/upload/image":
+            msg = email.parser.BytesParser().parsebytes(
+                b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
+            form = {p.get_param("name", header="content-disposition"): p for p in msg.get_payload()}
+            assert form["type"].get_payload() == "input" and form["overwrite"].get_payload() == "true"
+            name = f'{form["subfolder"].get_payload()}/{form["image"].get_filename()}'
+            C.files[name] = form["image"].get_payload(decode=True)
+            C.uploads += 1
+            return self.reply(200, {"name": form["image"].get_filename(), "subfolder": "voxarbor", "type": "input"})
+        if self.path == "/prompt":
+            prompt = json.loads(body)["prompt"]
+            ref = prompt["2"]["inputs"]["audio"]
+            if ref not in C.files:   # LoadAudio.validate_inputs
+                return self.reply(400, {"error": {"type": "prompt_outputs_failed_validation"}, "node_errors": {
+                    "2": {"errors": [{"message": "Custom validation failed for node",
+                                      "details": f"audio - Invalid audio file: {ref}"}]}}})
+            C.prompts.append(prompt)
+            return self.reply(200, {"prompt_id": f"p{len(C.prompts)}", "number": len(C.prompts), "node_errors": {}})
+        if self.path in ("/queue", "/interrupt"):
+            return self.reply(200, b"", "text/plain")
+        self.reply(404, {})
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Comfy)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+root = tempfile.mkdtemp()
+holos = os.path.join(root, "holos")
+os.makedirs(holos)
+json.dump(["Speaker_1", "Speaker_12"], open(os.path.join(holos, "voices.json"), "w"))
+os.environ.update(API_KEY="x", FIRERED_COMFY_URL=f"http://127.0.0.1:{server.server_port}/",
+                  TTS_ENGINES="holos,fireredtts3", HOLOS_DIR=holos, TTS_CUSTOM_VOICES=os.path.join(root, "voices"),
+                  TTS_JOBS_DIR=os.path.join(root, "jobs"), TMPDIR=root, ENABLE_UI="false")
+tempfile.tempdir = None
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, "/app" if os.path.isdir("/app") else os.path.join(here, "..", "services", "tts"))
+if "librosa" not in sys.modules:   # tempo only (the fake returns 24 kHz): a stub when librosa is not installed
+    try:
+        import librosa  # noqa: F401
+    except ImportError:
+        sys.modules["librosa"] = types.SimpleNamespace(effects=types.SimpleNamespace(
+            time_stretch=lambda w, rate: w[:int(len(w) / rate)]))
+
+import app  # noqa: E402
+import worker  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+assert worker.ENGINES == ("holos", "fireredtts3"), worker.ENGINES
+off = subprocess.run([sys.executable, "-c", "import worker; print(','.join(worker.ENGINES))"], cwd=sys.path[0],
+                     env={k: v for k, v in os.environ.items() if k != "FIRERED_COMFY_URL"}, capture_output=True, text=True)
+assert off.stdout.strip() == "holos", off   # without its ComfyUI the engine does not exist
+app.ProcessPoolExecutor = lambda *a, **k: ThreadPoolExecutor(1)  # the model worker without torch: same code path
+api = TestClient(app.app, raise_server_exceptions=False)
+H = {"Authorization": "Bearer x"}
+
+
+def speak(voice, settings=None, text="Приві+т, це перевірка.", **kw):
+    return api.post("/v1/audio/speech", headers=H, json={"input": text, "model": "fireredtts3", "voice": voice,
+                                                          "settings": settings, "english": False, **kw})
+
+
+# health and /v1/voices: the model is up, its schema published; no preset voices
+h = api.get("/health").json()["fireredtts3"]
+assert h["available"] is True and h["license"] == "apache-2.0" and h["settings"]["x-voices"] == "ref", h
+assert set(h["settings"]["properties"]) == {"n_timesteps", "inference_cfg", "stop_threshold", "seed", "speed"}
+e = api.get("/v1/voices", headers=H).json()["engines"]["fireredtts3"]
+assert e["voices"] == [] and e["default"] is None and not any(m["id"] == "stress" for m in e["markup"]), e
+assert worker.warmup("fireredtts3") is False   # nothing to warm up without a voice
+r = speak("male")
+assert r.status_code == 422 and "only custom voices" in r.text, r.text
+print("health, voices ok")
+
+# custom voice: a recording (any format ffmpeg reads) and its text
+wav = os.path.join(root, "ref.wav")
+subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=200:d=6", "-ar", "44100", wav],
+               check=True)
+raw = open(wav, "rb").read()
+voice = {"model": "fireredtts3", "name": "Тест", "gender": "male", "ref_audio": base64.b64encode(raw).decode(),
+         "ref_text": "Це тестовий запис.", "sha256": hashlib.sha256(raw).hexdigest(), "consent_ref": "test"}
+assert api.put("/v1/voices/custom/fr1", headers=H, json=dict(voice, ref_text=None)).status_code == 422
+assert api.put("/v1/voices/custom/fr1", headers=H, json=dict(voice, sha256="0" * 64)).status_code == 400
+short = open(wav, "rb").read()[:44100 * 2]   # 1 s
+r = api.put("/v1/voices/custom/fr1", headers=H, json=dict(voice, ref_audio=base64.b64encode(short).decode(),
+                                                          sha256=hashlib.sha256(short).hexdigest()))
+assert r.status_code == 422 and "short" in r.text, r.text
+r = api.put("/v1/voices/custom/fr1", headers=H, json=voice)
+assert r.status_code == 200 and r.json()["status"] == "created", r.text
+rec = json.load(open(os.path.join(worker.CUSTOM_DIR, "fr1.json")))
+assert rec["model"] == "fireredtts3" and rec["ref_text"] == voice["ref_text"] and "vector" not in rec
+assert "ref_audio" not in rec
+info = sf.info(os.path.join(worker.CUSTOM_DIR, "fr1.wav"))
+assert (info.samplerate, info.channels) == (24000, 1), info
+assert api.get("/v1/voices/custom", headers=H).json()["voices"]["fr1"]["model"] == "fireredtts3"
+e = api.get("/v1/voices", headers=H).json()["engines"]["fireredtts3"]
+assert e["voices"] == ["custom:fr1"] and e["default"] == "custom:fr1", e
+r = api.post("/v1/audio/speech", headers=H, json={"input": "Привіт.", "model": "holos", "voice": "custom:fr1"})
+assert r.status_code == 422 and "fireredtts3" in r.text, r.text   # a voice of another model
+print("voice install ok")
+
+# settings checked by the schema
+for bad in ({"num_step": 4}, {"seed": -1}, {"inference_cfg": 5}, {"speed": 2.0}, {"n_timesteps": 1.5}):
+    r = speak("custom:fr1", bad)
+    assert r.status_code == 422, (bad, r.status_code, r.text)
+print("settings 422 ok")
+
+# synthesis: the workflow ComfyUI gets, the reference uploaded once
+r = speak("custom:fr1", {"seed": 7, "n_timesteps": 12})
+assert r.status_code == 200 and r.content[:4] == b"RIFF", (r.status_code, r.text[:300])
+assert abs(float(r.headers["X-Audio-Duration"]) - 1.0) < 0.05, r.headers
+p = Comfy.prompts[-1]
+assert {k: v["class_type"] for k, v in p.items()} == {"1": "FireRedTTS3LoadModel", "2": "LoadAudio",
+                                                       "3": "FireRedTTS3VoiceClone", "4": "PreviewAudio"}, p
+assert p["1"]["inputs"] == {"repo": "FireRedTTS3-bf16", "variant": "fireredtts3_base", "dtype": "auto",
+                            "device": "auto", "attention": "sdpa", "download_if_missing": False}, p["1"]
+ref = f"voxarbor/fr1-{voice['sha256'][:16]}.wav"
+c = p["3"]["inputs"]
+assert p["2"]["inputs"] == {"audio": ref} and c["prompt_audio"] == ["2", 0] and c["firered_model"] == ["1", 0]
+assert c["text"] == "Привіт, це перевірка." and c["prompt_text"] == voice["ref_text"], c   # no stress marks
+assert c["language"] == "Ukrainian" and c["do_tn"] is False and c["do_split"] is True, c
+assert (c["seed"], c["n_timesteps"], c["inference_cfg"], c["stop_threshold"]) == (7, 12, 2.0, 0.5), c
+assert p["4"]["inputs"] == {"audio": ["3", 0]}
+assert Comfy.files[ref] == open(os.path.join(worker.CUSTOM_DIR, "fr1.wav"), "rb").read()
+r = speak("custom:fr1", {"speed": 1.25})
+assert r.status_code == 200 and abs(float(r.headers["X-Audio-Duration"]) - 0.8) < 0.05, r.headers
+assert Comfy.uploads == 1, Comfy.uploads
+print("workflow ok:", json.dumps(p, ensure_ascii=False))
+
+# ComfyUI lost the file (its input folder cleaned): uploaded again, the prompt sent again
+Comfy.files.clear()
+r = speak("custom:fr1")
+assert r.status_code == 200 and Comfy.uploads == 2 and ref in Comfy.files, (r.status_code, Comfy.uploads)
+print("re-upload ok")
+
+# a failed prompt: an error that names the node and the reason
+Comfy.mode = "error"
+r = speak("custom:fr1")
+assert r.status_code == 500, r.status_code
+try:
+    worker.synthesize("Привіт.", "custom:fr1", 1.0, "multi", 0, False, "fireredtts3")
+    raise AssertionError("no error")
+except RuntimeError as exc:
+    assert "FireRedTTS3VoiceClone" in str(exc) and "CUDA out of memory" in str(exc), exc
+print("execution error ok")
+
+# cancel: the client went away while ComfyUI works: the prompt is dropped from the queue and interrupted
+Comfy.mode, Comfy.calls = "hang", []
+res = {}
+
+
+def cancelled_call():
+    try:
+        worker.call("tok1", worker.synthesize, "Привіт.", "custom:fr1", 1.0, "multi", 0, False, "fireredtts3")
+    except worker.Cancelled as exc:
+        res["exc"] = exc
+
+
+t = threading.Thread(target=cancelled_call)
+t.start()
+time.sleep(1)
+os.makedirs(worker.CANCEL_DIR, exist_ok=True)
+open(os.path.join(worker.CANCEL_DIR, "tok1"), "w").close()
+t.join(10)
+assert "exc" in res and ("POST", "/queue") in Comfy.calls and ("POST", "/interrupt") in Comfy.calls, (res, Comfy.calls)
+Comfy.mode = "ok"
+print("cancel ok")
+
+# ComfyUI down: 503 (after the retry window), and /health says so
+worker.FIRERED_RETRY_S = 1
+server.shutdown()
+server.server_close()
+r = speak("custom:fr1")
+assert r.status_code == 503, (r.status_code, r.text)
+app._firered_state["at"] = 0
+assert api.get("/health").json()["fireredtts3"]["available"] is False
+print("comfyui down: 503 ok")
+
+# start-up drops voices of the retired OmniVoice only; delete
+json.dump({"id": "ov1", "model": "omnivoice", "name": "x", "gender": "male", "sha256": "0" * 64, "consent_ref": "t"},
+          open(os.path.join(worker.CUSTOM_DIR, "ov1.json"), "w"))
+assert app.drop_retired_voices() == 1 and set(worker.custom_voices()) == {"fr1"}
+assert api.delete("/v1/voices/custom/fr1", headers=H).status_code == 200
+assert not os.path.exists(os.path.join(worker.CUSTOM_DIR, "fr1.wav"))
+assert speak("custom:fr1").status_code == 422
+print("delete ok")
+print("FIREREDTTS3 OK")
