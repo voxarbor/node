@@ -114,7 +114,7 @@ def encode(pcm: bytes, fmt: str, sample_rate: int | None) -> bytes:
             "flac": ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-f", "flac"],
             "mp3": ["-c:a", "libmp3lame", "-b:a", "320k", "-f", "mp3"],
             "opus": ["-c:a", "libopus", "-b:a", "160k", "-f", "ogg"]}[fmt]
-    resample = ["-af", "aresample=resampler=soxr:precision=28", "-ar", str(rate)] if rate else []
+    resample = ["-af", speechtext.resampler(precise=True), "-ar", str(rate)] if rate else []
     return subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", *resample, *args, "pipe:1"],
                           input=buf.getvalue(), capture_output=True, check=True).stdout
 
@@ -127,7 +127,7 @@ def encode_stream(chunks, fmt: str, path: str) -> None:
             "flac": ["-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", "-f", "flac"],
             "mp3": ["-c:a", "libmp3lame", "-b:a", "320k", "-f", "mp3"],
             "opus": ["-c:a", "libopus", "-b:a", "160k", "-f", "ogg"]}[fmt]
-    resample = ["-af", "aresample=resampler=soxr:precision=28", "-ar", str(rate)] if rate else []
+    resample = ["-af", speechtext.resampler(precise=True), "-ar", str(rate)] if rate else []
     p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(worker.SAMPLE_RATE), "-ac", "1",
                           "-i", "pipe:0", *resample, *args, path], stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:

@@ -209,3 +209,17 @@ try:
 finally:
     worker._accent_uk = real
 print("stress on vowels only ok")
+
+# ffmpeg without soxr (VoxArbor Desktop's «essentials» build on Windows): its own resampler, not EINVAL on every mp3/opus
+import subprocess as _sp
+speech.resampler.cache_clear()
+assert speech.resampler(precise=True) == "aresample=resampler=soxr:precision=28"  # the image's ffmpeg has soxr
+real_run = _sp.run
+_sp.run = lambda *a, **k: _sp.CompletedProcess(a, 1)
+speech.resampler.cache_clear()
+try:
+    assert speech.resampler() == "aresample" and speech.resampler(precise=True) == "aresample"
+finally:
+    _sp.run = real_run
+    speech.resampler.cache_clear()
+print("resampler without soxr ok")

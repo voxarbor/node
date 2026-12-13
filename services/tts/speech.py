@@ -7,7 +7,9 @@ SEG_CHARS. `text` is what people see (cleaned original), `spoken` what the voice
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
+import subprocess
 import struct
 import unicodedata
 
@@ -382,6 +384,21 @@ def wav_stream_header() -> bytes:
         "<IHHIIHH", 16, 1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16) + b"data" + struct.pack("<I", 0xFFFFFFFF)
 
 
+@functools.cache
+def resampler(precise: bool = False) -> str:
+    """ffmpeg's -af resampler: soxr when this ffmpeg has it, else its own. The «essentials» Windows build that
+    VoxArbor Desktop installs has no soxr: every mp3/opus failed there with EINVAL (2026-12-13)."""
+    probe = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "0.05",
+             "-af", "aresample=resampler=soxr", "-ar", "48000", "-f", "null", "-"]
+    try:
+        soxr = subprocess.run(probe, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        soxr = False
+    if not soxr:
+        return "aresample"
+    return "aresample=resampler=soxr:precision=28" if precise else "aresample=resampler=soxr"
+
+
 async def encode_stream(pcm_chunks, fmt: str):
     """Async iterator of float32 PCM (24 kHz mono) -> async iterator of encoded bytes, one continuous stream."""
     if fmt in ("pcm", "wav"):
@@ -392,7 +409,7 @@ async def encode_stream(pcm_chunks, fmt: str):
         return
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-v", "error", "-fflags", "nobuffer", "-probesize", "32", "-analyzeduration", "0", "-f", "f32le", "-ar", str(SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
-        "-af", "aresample=resampler=soxr", *_FFMPEG[fmt], "-flush_packets", "1", "pipe:1",
+        "-af", resampler(), *_FFMPEG[fmt], "-flush_packets", "1", "pipe:1",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
 
     async def feed():
