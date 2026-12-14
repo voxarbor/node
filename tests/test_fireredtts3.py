@@ -199,8 +199,14 @@ assert c["language"] == "Ukrainian" and c["do_tn"] is False and c["do_split"] is
 assert (c["seed"], c["n_timesteps"], c["inference_cfg"], c["stop_threshold"]) == (7, 12, 2.0, 0.5), c
 assert p["4"]["inputs"] == {"audio": ["3", 0]}
 assert Comfy.files[ref] == open(os.path.join(worker.CUSTOM_DIR, "fr1.wav"), "rb").read()
+import speech  # noqa: E402
+stretched, _stretch = [], speech.time_stretch
+speech.time_stretch = lambda pcm, f: stretched.append(f) or _stretch(pcm, f)
 r = speak("custom:fr1", {"speed": 1.25})
 assert r.status_code == 200 and abs(float(r.headers["X-Audio-Duration"]) - 0.8) < 0.05, r.headers
+# ffmpeg atempo, not librosa's phase vocoder: that one made sped-up phrases sound echoed, "in a pipe" (owner, 14.12)
+assert stretched and abs(stretched[0] - 1.25) < 1e-6, stretched
+speech.time_stretch = _stretch
 assert Comfy.uploads == 1, Comfy.uploads
 print("workflow ok:", json.dumps(p, ensure_ascii=False))
 

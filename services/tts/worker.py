@@ -557,10 +557,10 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
 
         def generate(ps):
             wav = _firered_speak(ps, voice[7:], settings)
-            if speed != 1.0 and len(wav):
-                import librosa
+            if speed != 1.0 and len(wav):  # ffmpeg atempo: librosa's phase vocoder made speech sound echoed
+                import speech
 
-                wav = librosa.effects.time_stretch(wav, rate=speed).astype(np.float32)
+                wav = np.frombuffer(speech.time_stretch(wav.astype(np.float32).tobytes(), speed), np.float32)
             return wav
         group = 10 ** 6  # one prompt per piece: the clone node splits sentences itself
     elif engine == "holos":
