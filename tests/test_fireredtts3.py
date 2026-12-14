@@ -95,7 +95,7 @@ class Comfy(BaseHTTPRequestHandler):
                                       "details": f"audio - Invalid audio file: {ref}"}]}}})
             C.prompts.append(prompt)
             return self.reply(200, {"prompt_id": f"p{len(C.prompts)}", "number": len(C.prompts), "node_errors": {}})
-        if self.path in ("/queue", "/interrupt"):
+        if self.path in ("/queue", "/interrupt", "/free"):
             return self.reply(200, b"", "text/plain")
         self.reply(404, {})
 
@@ -242,6 +242,14 @@ t.join(10)
 assert "exc" in res and ("POST", "/queue") in Comfy.calls and ("POST", "/interrupt") in Comfy.calls, (res, Comfy.calls)
 Comfy.mode = "ok"
 print("cancel ok")
+
+# idle: after FIRERED_IDLE_UNLOAD s with no job ComfyUI is told once to unload; not while a job is recent
+assert speak("custom:fr1").status_code == 200
+t0 = app._last_used
+assert app.comfy_idle(t0 + 10) is False and ("POST", "/free") not in Comfy.calls
+assert app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 1) is True and ("POST", "/free") in Comfy.calls
+assert app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 60) is False  # told once until a job runs again
+print("idle unload ok")
 
 # ComfyUI down: 503 (after the retry window), and /health says so
 worker.FIRERED_RETRY_S = 1

@@ -54,10 +54,33 @@ def auth(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
         raise HTTPException(401, "invalid api key")
 
 
+# FireRedTTS3: ComfyUI keeps its ~11 GB in memory while it runs; after this many seconds with no job it is told to
+# let it go (VoxArbor Desktop sets it from «Вивантажувати модель після простою»; 0: keep it)
+FIRERED_IDLE_UNLOAD = int(os.environ.get("FIRERED_IDLE_UNLOAD_S", "300"))
+_comfy_holds = False  # a job ran since ComfyUI was last told to unload
+
+
+def comfy_idle(now: float) -> bool:
+    """Tells ComfyUI to unload when it may hold a model and no job ran for FIRERED_IDLE_UNLOAD s. -> whether it did."""
+    global _comfy_holds
+    if not (worker.FIRERED_URL and FIRERED_IDLE_UNLOAD > 0 and _comfy_holds) or _busy:
+        return False
+    if now - _last_used <= FIRERED_IDLE_UNLOAD:
+        return False
+    try:
+        worker._comfy("/free", json.dumps({"unload_models": True, "free_memory": True}).encode())
+    except Exception as exc:  # ComfyUI stopped: nothing is held
+        log.info("fireredtts3: ComfyUI not told to unload: %s", exc)
+    _comfy_holds = False
+    log.info("fireredtts3: idle %d s, ComfyUI unloads the model", FIRERED_IDLE_UNLOAD)
+    return True
+
+
 async def _reaper() -> None:
     global _pool
     while True:
         await asyncio.sleep(30)
+        await asyncio.to_thread(comfy_idle, time.monotonic())
         async with _lock:
             if not _pool or _busy or time.monotonic() - _last_used <= IDLE_TTL:
                 continue
@@ -68,7 +91,7 @@ async def _reaper() -> None:
 async def run(fn, *args, request: Request | None = None):
     """Run fn(*args) in the model worker process (started on demand). At most QUEUE_MAX jobs wait or run (429
     above that); a job still waiting when its HTTP client disconnects is dropped instead of computed."""
-    global _pool, _last_used, _busy
+    global _pool, _last_used, _busy, _comfy_holds
     async with _lock:
         if _busy >= QUEUE_MAX:
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
@@ -77,6 +100,7 @@ async def run(fn, *args, request: Request | None = None):
         token = uuid.uuid4().hex
         future = _pool.submit(worker.call, token, fn, *args)
         _busy += 1
+        _comfy_holds = True
     try:
         waiter = asyncio.wrap_future(future)
         while request is not None:
