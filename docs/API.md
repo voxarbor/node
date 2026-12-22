@@ -22,7 +22,7 @@ Errors: `{"detail": "..."}` with 4xx/5xx; `429` = the model worker is busy (retr
 | `brackets_announce` | `false` | say "у дужках:" before the bracket text; combines with `aside` and `voice` (main voice announces, second voice reads); ignored with `skip` |
 | `brackets_voice` | female favorite (male if the main voice is female) | `brackets=voice`: the second voice, same engine |
 | `brackets_gain_db` | `-3` | `brackets=voice`: volume of the aside (-20..6 dB) |
-| `target_duration` | – | `/v1/audio/speech` only: make the audio last exactly N seconds (re-synthesis at the needed speed, then a small time-stretch); response headers `X-Fit` (`ok` \| `overflow`), `X-Fit-Speed`, `X-Speech-Duration`, `X-Target-Duration` |
+| `target_duration` | – | `/v1/audio/speech` only: make the audio last exactly N seconds (re-synthesis at the needed speed, then a small time-stretch; `fireredtts3`: one synthesis and a time-stretch); response headers `X-Fit` (`ok` \| `overflow`), `X-Fit-Speed`, `X-Speech-Duration`, `X-Target-Duration` |
 | `fit_max_speed` / `fit_min_speed` | `1.35` / `0.85` | allowed speed-up / slow-down for `target_duration` (× `speed`) |
 | `fit_pad` | `end` | shorter speech padded with silence at the end (`end`) or left shorter (`none`) |
 | `response_format` | `wav` (`/v1/audio/speech`), `mp3` elsewhere | `wav` (24-bit), `flac`, `mp3` (320k/48 kHz), `opus`; stream also `aac`, `pcm` (s16le 24 kHz mono) |

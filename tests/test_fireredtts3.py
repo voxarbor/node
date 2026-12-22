@@ -201,6 +201,19 @@ r = speak("custom:fr1", {"speed": 1.25})
 assert r.status_code == 200 and abs(float(r.headers["X-Audio-Duration"]) - 0.8) < 0.05, r.headers
 # ffmpeg atempo, not librosa's phase vocoder: that one made sped-up phrases sound echoed, "in a pipe" (owner, 14.12)
 assert stretched and abs(stretched[0] - 1.25) < 1e-6, stretched
+# target_duration: one synthesis (a second one costs another ~10 s) and a time-stretch
+n, stretched[:] = len(Comfy.prompts), []
+r = speak("custom:fr1", target_duration=0.8)
+assert r.status_code == 200 and len(Comfy.prompts) == n + 1, (r.status_code, len(Comfy.prompts) - n, r.text[:200])
+assert abs(float(r.headers["X-Audio-Duration"]) - 0.8) < 0.02 and r.headers["X-Fit"] == "ok", r.headers
+assert len(stretched) == 1 and abs(float(r.headers["X-Fit-Speed"]) - 1.25) < 0.01, (stretched, r.headers)
+# request speed x settings.speed: one atempo pass, at most 2.0 in total (target_duration included)
+stretched[:] = []
+r = speak("custom:fr1", {"speed": 1.5}, speed=2.0, target_duration=0.3)
+assert r.status_code == 200 and stretched == [2.0], (r.status_code, stretched, r.text[:200])
+assert abs(float(r.headers["X-Audio-Duration"]) - 0.5) < 0.02 and r.headers["X-Fit"] == "overflow", r.headers
+stretched[:] = []
+assert speak("custom:fr1", {"speed": 0.5}, speed=0.5).status_code == 200 and stretched == [0.5], stretched  # atempo's floor
 speech.time_stretch = _stretch
 assert Comfy.uploads == 1, Comfy.uploads
 print("workflow ok:", json.dumps(p, ensure_ascii=False))

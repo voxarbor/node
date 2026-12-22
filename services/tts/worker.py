@@ -577,6 +577,11 @@ def _firered_speak(text: str, voice_id: str, settings: dict | None):
     return np.asarray(audio, dtype=np.float32)
 
 
+def firered_speed(speed: float, settings: dict | None) -> float:
+    """The request's speed times the voice setting: the one atempo pass of a phrase, within 0.5 (atempo's floor) .. 2."""
+    return min(2.0, max(0.5, speed * float((settings or {}).get("speed", 1.0))))
+
+
 def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms: int,
                do_verbalize: bool, engine: str = "styletts2", use_lexicon: bool = True,
                settings: dict | None = None) -> tuple[bytes, dict]:
@@ -587,7 +592,7 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
     firered = engine == "fireredtts3"
     if firered:  # plain text: no stress marks or IPA (numbers are spelled out by the verbalizer)
         voice = resolve_voice("fireredtts3", voice)
-        speed = speed * float((settings or {}).get("speed", 1.0))
+        speed = firered_speed(speed, settings)
 
         def generate(ps):
             wav = _firered_speak(ps, voice[7:], settings)

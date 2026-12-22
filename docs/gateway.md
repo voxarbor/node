@@ -358,7 +358,8 @@ is what `/capabilities` reports as its device.
   interrupts it.
 - `settings` (published in `models`, with `"x-voices": "ref"`): `n_timesteps` (1-50, 10), `inference_cfg` (0-4, 2.0),
   `stop_threshold` (0.05-0.95, 0.5), `seed` (0-2147483647, 42; 0 random) and `speed` (0.5-1.5, 1.0: time-stretch,
-  times the request's `speed`). The request's `pause_ms` applies between pieces as for every engine.
+  times the request's `speed`: one ffmpeg `atempo` pass, the product kept within 0.5..2). With `target_duration` there is
+  no second synthesis: the phrase is time-stretched again, the total tempo still within 0.5..2. The request's `pause_ms` applies between pieces as for every engine.
 - ComfyUI down or restarting for 20 s: 503; so is a prompt ComfyUI no longer knows (neither in its history nor its
   queue: it restarted), within seconds. A prompt ComfyUI rejects or that fails (e.g. out of VRAM): 500 with
   ComfyUI's message. `/tts/health` has `fireredtts3` {`available` (ComfyUI answers and has the FireRedTTS3 nodes),

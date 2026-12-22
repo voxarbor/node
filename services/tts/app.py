@@ -707,7 +707,7 @@ async def speech(req: SpeechRequest, request: Request) -> Response:
     try:
         pcm = await speak(req.speed)
         if req.target_duration:
-            pcm, fit = await _fit(pcm, req, speak)
+            pcm, fit = await _fit(pcm, req, speak, engine)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     elapsed = time.monotonic() - t0
@@ -722,9 +722,10 @@ async def speech(req: SpeechRequest, request: Request) -> Response:
     return Response(data, media_type=FORMATS[req.response_format], headers=headers)
 
 
-async def _fit(pcm: bytes, req: SpeechRequest, speak) -> tuple[bytes, dict]:
+async def _fit(pcm: bytes, req: SpeechRequest, speak, engine: str) -> tuple[bytes, dict]:
     """Make the speech last req.target_duration seconds: re-synthesize once at the needed speed (natural), then
-    time-stretch the small remainder, within [fit_min_speed, fit_max_speed] x the requested speed; shorter speech
+    time-stretch the small remainder, within [fit_min_speed, fit_max_speed] x the requested speed (fireredtts3: no
+    second synthesis, it takes ~10 s and only stretches anyway; its total tempo stays within 0.5..2); shorter speech
     is padded with silence (fit_pad=end) or left as is (none). status: ok | overflow (does not fit even at the
     fastest allowed speed; returned at that speed)."""
     sr, target = worker.SAMPLE_RATE, req.target_duration
@@ -732,7 +733,8 @@ async def _fit(pcm: bytes, req: SpeechRequest, speak) -> tuple[bytes, dict]:
     dur = len(pcm) / 4 / sr
     factor = 1.0  # speed applied relative to req.speed
     want = dur / target
-    if abs(want - 1) > 0.04:
+    firered = engine == "fireredtts3"
+    if abs(want - 1) > 0.04 and not firered:
         factor = min(hi, max(lo, want))
         new_speed = min(2.0, max(0.5, req.speed * factor))
         factor = new_speed / req.speed
@@ -741,6 +743,9 @@ async def _fit(pcm: bytes, req: SpeechRequest, speak) -> tuple[bytes, dict]:
     rest = dur / target
     if abs(rest - 1) > 0.005:  # fine-tune with a time-stretch (only a few percent here, inaudible)
         a = min(hi / factor, max(lo / factor, rest))
+        if firered:
+            done = worker.firered_speed(req.speed, req.settings)
+            a = min(2.0 / done, max(0.5 / done, a))
         if abs(a - 1) > 0.005:
             pcm = await asyncio.to_thread(speechtext.time_stretch, pcm, a)
             factor *= a
