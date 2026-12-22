@@ -332,6 +332,8 @@ def _probe(name: str, url: str, st: dict) -> dict:
                                    if mi.get("stress") == "accentuk" else mi.get("stress")),
                      verbalizer=mi.get("verbalizer"))
             s["features"] = h.get("features", [])
+            if h.get("engine_queues"):  # tts 0.13+: {engine: {busy, queue_max}}; fireredtts3 has its own queue
+                s["engine_queues"] = h["engine_queues"]
             if h.get("fireredtts3"):  # its ComfyUI: up, revision, settings schema
                 s["fireredtts3"] = h["fireredtts3"]
             s["perf"] = h.get("perf")   # audio seconds synthesized per second of work, last hour

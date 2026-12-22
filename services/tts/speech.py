@@ -363,6 +363,15 @@ def time_stretch(pcm: bytes, factor: float) -> bytes:
                           input=pcm, capture_output=True, check=True).stdout
 
 
+def from_rate(pcm: bytes, rate: int) -> bytes:
+    """float32 mono PCM at `rate` Hz -> at 24 kHz."""
+    import subprocess
+
+    return subprocess.run(["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(rate), "-ac", "1", "-i", "pipe:0",
+                           "-af", resampler(precise=True), "-ar", str(SAMPLE_RATE), "-f", "f32le", "pipe:1"],
+                          input=pcm, capture_output=True, check=True).stdout
+
+
 # ---- streaming encoder -------------------------------------------------------------------------------------------
 
 STREAM_FORMATS = {"mp3": "audio/mpeg", "opus": "audio/ogg", "aac": "audio/aac", "wav": "audio/wav",

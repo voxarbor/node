@@ -7,8 +7,10 @@ import json
 import os
 import tempfile
 import re
+import sys
 import time
 import functools
+import types
 from unicodedata import normalize
 
 import lexicon
@@ -206,6 +208,17 @@ def device() -> str:
     return "cuda" if os.environ.get("TTS_DEVICE", "cpu") == "cuda" and torch.cuda.is_available() else "cpu"
 
 
+_light = False  # the fireredtts3 worker: it verbalizes and waits for ComfyUI
+
+
+def init_firered() -> None:
+    """Start of the fireredtts3 worker. torch stays out of it (ctranslate2 and transformers import it when they find
+    it, ~1 GB with the stress models, which this worker does not need either: see _verbalize_accentuk)."""
+    global _light
+    _light = True
+    sys.modules["torch"] = None
+
+
 def init() -> None:
     import torch
 
@@ -333,12 +346,22 @@ def _verbalize_m2m100(part: str) -> str:
     return tok.decode(tok.convert_tokens_to_ids(res[0].hypotheses[0][1:]))
 
 
+def _no_stress():
+    """An accentuk engine that marks nothing: Frontend then loads only its verbalizer (~150 MB instead of ~1 GB)."""
+    from pathlib import Path
+
+    assets = os.environ.get("ACCENTUK_ASSETS") or Path.home() / ".cache" / "accentuk"
+    return types.SimpleNamespace(asset_dir=Path(assets), dataset_id=2, model_version="", coverage_manifest_hash="",
+                                 close=lambda: None,
+                                 stress=lambda t, **_: types.SimpleNamespace(text=t, tokens=[], warnings=[]))
+
+
 def _verbalize_accentuk(part: str) -> str:
     global _frontend
     if _frontend is None:
         from accentuk import Frontend
 
-        _frontend = Frontend(mode=ACCENTUK_MODE)
+        _frontend = Frontend(mode=ACCENTUK_MODE, engine=_no_stress() if _light else None)
     return _frontend.prepare(part).text.replace(ACUTE, "")  # stress is placed later, with user marks
 
 
@@ -536,10 +559,10 @@ def _firered_speak(text: str, voice_id: str, settings: dict | None):
     audio, sr = sf.read(io.BytesIO(_comfy(f"/view?{q}", timeout=120)), dtype="float32", always_2d=False)
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
-    if sr != SAMPLE_RATE:
-        import librosa
+    if sr != SAMPLE_RATE:  # ffmpeg: librosa's resampler brings numba and scipy (~200 MB) into this worker
+        import speech
 
-        audio = librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE)
+        audio = np.frombuffer(speech.from_rate(audio.astype(np.float32).tobytes(), sr), np.float32)
     return np.asarray(audio, dtype=np.float32)
 
 

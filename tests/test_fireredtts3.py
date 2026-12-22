@@ -17,7 +17,6 @@ import sys
 import tempfile
 import threading
 import time
-import types
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -67,9 +66,9 @@ class Comfy(BaseHTTPRequestHandler):
                                                                        "subfolder": "", "type": "temp"}]}}}})
         if self.path.startswith("/view?"):
             assert "filename=ComfyUI_temp_x.flac" in self.path and "type=temp" in self.path, self.path
-            buf = io.BytesIO()   # 1 s stereo FLAC at 24 kHz
-            t = np.arange(SR) / SR
-            sf.write(buf, np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, axis=1), SR, format="FLAC")
+            buf = io.BytesIO()   # 1 s stereo FLAC at 48 kHz (resampled to 24 kHz)
+            t = np.arange(2 * SR) / (2 * SR)
+            sf.write(buf, np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, axis=1), 2 * SR, format="FLAC")
             return self.reply(200, buf.getvalue(), "audio/flac")
         self.reply(404, {})
 
@@ -113,13 +112,6 @@ os.environ.update(API_KEY="x", FIRERED_COMFY_URL=f"http://127.0.0.1:{server.serv
 tempfile.tempdir = None
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, "/app" if os.path.isdir("/app") else os.path.join(here, "..", "services", "tts"))
-if "librosa" not in sys.modules:   # tempo only (the fake returns 24 kHz): a stub when librosa is not installed
-    try:
-        import librosa  # noqa: F401
-    except ImportError:
-        sys.modules["librosa"] = types.SimpleNamespace(effects=types.SimpleNamespace(
-            time_stretch=lambda w, rate: w[:int(len(w) / rate)]))
-
 import app  # noqa: E402
 import worker  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -249,9 +241,43 @@ assert "exc" in res and ("POST", "/queue") in Comfy.calls and ("POST", "/interru
 Comfy.mode = "ok"
 print("cancel ok")
 
+# its own lane: a long FireRed phrase neither blocks nor 429s Holos work, and /health counts each engine
+real_verbalize, worker.verbalize = worker.verbalize, lambda t: t   # stands in for a Holos phrase: a job of that lane
+real_queue_max, app.QUEUE_MAX = app.QUEUE_MAX, 1
+Comfy.mode, worker.FIRERED_TIMEOUT = "hang", 4
+t = threading.Thread(target=speak, args=("custom:fr1",))
+t.start()
+time.sleep(0.7)
+t1 = time.monotonic()
+r = api.post("/v1/text/verbalize", headers=H, json={"text": "раз"})
+assert r.status_code == 200 and time.monotonic() - t1 < 2, (r.status_code, time.monotonic() - t1, r.text)
+assert speak("custom:fr1").status_code == 429   # its own queue is full
+h = api.get("/health").json()
+assert h["busy"] == 1 and h["queue_max"] == 1 and h["loaded"] is True, h
+assert h["engine_queues"] == {"holos": {"busy": 0, "queue_max": 1}, "fireredtts3": {"busy": 1, "queue_max": 1}}, h
+t.join(20)
+Comfy.mode, worker.FIRERED_TIMEOUT, app.QUEUE_MAX = "ok", 1800, real_queue_max
+print("own lane ok")
+
+# warmup loads fireredtts3 also while the Holos worker is up
+n = len(Comfy.prompts)
+app.FIRERED.pool, app._comfy_holds = None, False
+with TestClient(app.app) as live:   # one event loop, so the warm-up task runs on
+    assert live.post("/v1/warmup?engine=fireredtts3", headers=H).status_code == 200
+    for _ in range(100):
+        if len(Comfy.prompts) > n and app.FIRERED.busy == 0:
+            break
+        time.sleep(0.1)
+assert len(Comfy.prompts) == n + 1 and app.MODELS.pool is not None, (len(Comfy.prompts), n)
+print("warmup ok")
+
 # idle: after FIRERED_IDLE_UNLOAD s with no job ComfyUI is told once to unload; not while a job is recent
 assert speak("custom:fr1").status_code == 200
-t0 = app._last_used
+t0 = app.FIRERED.last_used
+time.sleep(1.1)
+assert api.post("/v1/text/verbalize", headers=H, json={"text": "раз"}).status_code == 200   # Holos: not its clock
+assert app.FIRERED.last_used == t0 < app.MODELS.last_used
+worker.verbalize = real_verbalize
 assert app.comfy_idle(t0 + 10) is False and ("POST", "/free") not in Comfy.calls
 assert app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 1) is True and ("POST", "/free") in Comfy.calls
 assert app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 60) is False  # told once until a job runs again

@@ -42,11 +42,25 @@ FORMATS = {"wav": "audio/wav", "mp3": "audio/mpeg", "opus": "audio/ogg", "flac":
 
 app = FastAPI(title="tts")
 bearer = HTTPBearer(auto_error=False)
-_pool: ProcessPoolExecutor | None = None
-_last_used = 0.0
-_busy = 0  # jobs submitted and not finished
-_lock = asyncio.Lock()
-QUEUE_MAX = int(os.environ.get("QUEUE_MAX", "8"))
+QUEUE_MAX = int(os.environ.get("QUEUE_MAX", "8"))  # per lane
+
+
+class Lane:
+    """One worker process (one job at a time) with its own queue and idle clock. FireRedTTS3 has its own: it mostly
+    waits for ComfyUI, so a long phrase there never blocks or 429s Holos, and Holos never keeps its model loaded."""
+
+    def __init__(self, init):
+        self.init, self.pool, self.busy, self.last_used = init, None, 0, 0.0  # busy: submitted and not finished
+        self.lock = asyncio.Lock()
+        self.warming: asyncio.Task | None = None
+
+
+MODELS, FIRERED = Lane(worker.init), Lane(worker.init_firered)
+LANES = (MODELS, FIRERED)
+
+
+def lane(engine: str) -> Lane:
+    return FIRERED if engine == "fireredtts3" else MODELS
 
 
 def auth(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
@@ -63,9 +77,9 @@ _comfy_holds = False  # a job ran since ComfyUI was last told to unload
 def comfy_idle(now: float) -> bool:
     """Tells ComfyUI to unload when it may hold a model and no job ran for FIRERED_IDLE_UNLOAD s. -> whether it did."""
     global _comfy_holds
-    if not (worker.FIRERED_URL and FIRERED_IDLE_UNLOAD > 0 and _comfy_holds) or _busy:
+    if not (worker.FIRERED_URL and FIRERED_IDLE_UNLOAD > 0 and _comfy_holds) or FIRERED.busy:
         return False
-    if now - _last_used <= FIRERED_IDLE_UNLOAD:
+    if now - FIRERED.last_used <= FIRERED_IDLE_UNLOAD:
         return False
     try:
         worker._comfy("/free", json.dumps({"unload_models": True, "free_memory": True}).encode())
@@ -77,30 +91,31 @@ def comfy_idle(now: float) -> bool:
 
 
 async def _reaper() -> None:
-    global _pool
     while True:
         await asyncio.sleep(30)
         await asyncio.to_thread(comfy_idle, time.monotonic())
-        async with _lock:
-            if not _pool or _busy or time.monotonic() - _last_used <= IDLE_TTL:
-                continue
-            pool, _pool = _pool, None
-        await asyncio.to_thread(pool.shutdown)  # off the event loop: the API stays responsive meanwhile
+        for ln in LANES:
+            async with ln.lock:
+                if not ln.pool or ln.busy or time.monotonic() - ln.last_used <= IDLE_TTL:
+                    continue
+                pool, ln.pool = ln.pool, None
+            await asyncio.to_thread(pool.shutdown)  # off the event loop: the API stays responsive meanwhile
 
 
-async def run(fn, *args, request: Request | None = None):
-    """Run fn(*args) in the model worker process (started on demand). At most QUEUE_MAX jobs wait or run (429
-    above that); a job still waiting when its HTTP client disconnects is dropped instead of computed."""
-    global _pool, _last_used, _busy, _comfy_holds
-    async with _lock:
-        if _busy >= QUEUE_MAX:
+async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
+    """Run fn(*args) in the worker process of lane `on` (started on demand). At most QUEUE_MAX jobs of a lane wait or
+    run (429 above that); a job still waiting when its HTTP client disconnects is dropped instead of computed."""
+    global _comfy_holds
+    async with on.lock:
+        if on.busy >= QUEUE_MAX:
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
-        if _pool is None:
-            _pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=worker.init)
+        if on.pool is None:
+            on.pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=on.init)
         token = uuid.uuid4().hex
-        future = _pool.submit(worker.call, token, fn, *args)
-        _busy += 1
-        _comfy_holds = True
+        future = on.pool.submit(worker.call, token, fn, *args)
+        on.busy += 1
+        if on is FIRERED:
+            _comfy_holds = True
     try:
         waiter = asyncio.wrap_future(future)
         while request is not None:
@@ -117,8 +132,8 @@ async def run(fn, *args, request: Request | None = None):
     except worker.Unavailable as exc:  # a backend service (ComfyUI of fireredtts3) restarting or down
         raise HTTPException(503, str(exc)) from None
     finally:
-        _busy -= 1
-        _last_used = time.monotonic()
+        on.busy -= 1
+        on.last_used = time.monotonic()
 
 
 def encode(pcm: bytes, fmt: str, sample_rate: int | None) -> bytes:
@@ -311,7 +326,8 @@ async def _synth_one(spoken: str, p: dict, request: Request | None = None):
         try:
             t0 = time.monotonic()
             out = await run(worker.synthesize, spoken, p["voice"], p["speed"], p["model"], p["pause_ms"],
-                            p["verbalize"], p["engine"], p.get("lexicon", True), p.get("settings"), request=request)
+                            p["verbalize"], p["engine"], p.get("lexicon", True), p.get("settings"), request=request,
+                            on=lane(p["engine"]))
             PERF.add(len(out[0]) / 4 / worker.SAMPLE_RATE, time.monotonic() - t0)
             return out
         except HTTPException as exc:
@@ -365,9 +381,11 @@ PERF = _Perf()
 
 @app.get("/health")
 async def health() -> dict:
-    loading = _warming is not None and not _warming.done()  # models are being loaded by /v1/warmup
-    return {"status": "ok", "loaded": _pool is not None and not loading, "loading": loading, "idle_ttl": IDLE_TTL,
-            "ui": ENABLE_UI, "jobs": JOBS.counts(), "busy": _busy, "queue_max": QUEUE_MAX, "device": _device(),
+    loading = any(ln.warming and not ln.warming.done() for ln in LANES)  # models are being loaded by /v1/warmup
+    return {"status": "ok", "loaded": any(ln.pool for ln in LANES) and not loading, "loading": loading,
+            "idle_ttl": IDLE_TTL, "ui": ENABLE_UI, "jobs": JOBS.counts(), "busy": sum(ln.busy for ln in LANES),
+            "queue_max": QUEUE_MAX, "device": _device(),
+            "engine_queues": {e: {"busy": lane(e).busy, "queue_max": QUEUE_MAX} for e in worker.ENGINES},
             "features": FEATURES, "model_info": _model_info(), "perf": PERF.summary(),
             **({"fireredtts3": f} if (f := await asyncio.to_thread(_firered_health)) else {})}
 
@@ -680,7 +698,7 @@ async def speech(req: SpeechRequest, request: Request) -> Response:
         else:
             t1 = time.monotonic()
             pcm, _ = await run(worker.synthesize, text, voice, speed, model, req.pause_ms, req.verbalize, engine,
-                               req.lexicon, req.settings, request=request)
+                               req.lexicon, req.settings, request=request, on=lane(engine))
             PERF.add(len(pcm) / 4 / worker.SAMPLE_RATE, time.monotonic() - t1)
         return pcm
 
@@ -736,17 +754,16 @@ async def _fit(pcm: bytes, req: SpeechRequest, speak) -> tuple[bytes, dict]:
     return pcm, {"status": status, "speed": round(req.speed * factor, 3), "speech_s": speech_s}
 
 
-_warming: asyncio.Task | None = None
-
-
 @app.post("/v1/warmup", dependencies=[Depends(auth)])
 async def warmup(engine: str | None = None) -> dict:
     """Start loading the models in the background (cold start ~25 s); returns at once."""
-    global _warming
     engine = engine if engine in worker.ENGINES else worker.DEFAULT_ENGINE
-    if _pool is None and (_warming is None or _warming.done()):
-        _warming = asyncio.create_task(run(worker.warmup, engine))
-    return {"loaded": _pool is not None and (_warming is None or _warming.done()), "engine": engine}
+    ln = lane(engine)
+    idle = lambda: ln.warming is None or ln.warming.done()
+    cold = ln.pool is None or (ln is FIRERED and not _comfy_holds)  # ComfyUI unloads before the worker stops
+    if cold and idle():
+        ln.warming = asyncio.create_task(run(worker.warmup, engine, on=ln))
+    return {"loaded": ln.pool is not None and idle(), "engine": engine}
 
 
 @app.post("/v1/audio/speech/stream", dependencies=[Depends(auth)])

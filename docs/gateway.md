@@ -83,6 +83,8 @@ Timing: info/subs take 5–40 s (JS challenge solving), so give them a 120 s cli
 Fields are only added within a schema version. `voxarbor_node_version` is the release the node runs: its pinned `VOXARBOR_NODE_TAG`, or, when it pins
 `latest`, the release baked into the node-info image (since 0.7.4; also `voxarbor_node_tag` and `voxarbor_node_release`). `services.<name>.available` = reachable, `healthy` = its health is OK,
 `busy` = jobs submitted and not finished, `queue_max` = above it the service answers 429, `loaded` = models in RAM.
+`services.tts.engine_queues` (since tts 0.13): `{engine: {busy, queue_max}}`. FireRedTTS3 has its own worker and queue,
+Holos and StyleTTS2 share one; `queue_max` is per queue and `services.tts.busy` counts the jobs of both.
 `tts.lexicon_sha256` (sha256 of the lexicon file text, as `GET /tts/v1/lexicon` returns it) and `lexicon_rules`
 let a coordinator check that a node's stress lexicon matches its source; push a new one with `PUT /tts/v1/lexicon`.
 A service whose /health is slow (over 3 s) keeps its last known state for up to 120 s, marked `stale: true` with
@@ -350,7 +352,8 @@ is what `/capabilities` reports as its device.
   `LoadAudio` -> `FireRedTTS3VoiceClone` (language `Ukrainian`, `do_tn` false: node-tts verbalizes; `do_split` true,
   `max_audio_seconds` 64, `cross_fade_ms` 50) -> `PreviewAudio` (FLAC in ComfyUI's temp folder). node-tts polls
   `/history/{prompt_id}`, fetches the FLAC with `/view` and resamples it to 24 kHz mono. Plain text: `+` stress marks
-  are dropped, no IPA. The model worker runs one call at a time, so ComfyUI gets one prompt at a time; a prompt may
+  are dropped, no IPA. FireRedTTS3 has its own worker process (no torch and no other models in it), queue and idle
+  clock, so it never delays Holos. That worker runs one call at a time, so ComfyUI gets one prompt at a time; a prompt may
   take up to 30 min (the first loads ~7 GB of weights). A cancelled call removes the prompt from ComfyUI's queue and
   interrupts it.
 - `settings` (published in `models`, with `"x-voices": "ref"`): `n_timesteps` (1-50, 10), `inference_cfg` (0-4, 2.0),
