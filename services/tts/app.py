@@ -414,7 +414,7 @@ def _firered_health() -> dict | None:
         return None
     if time.monotonic() - _firered_state["at"] > 10:
         try:  # {} when ComfyUI runs without the custom nodes
-            ok = bool(json.loads(worker._comfy("/object_info/FireRedTTS3VoiceClone", timeout=2)))
+            ok = bool(json.loads(worker._comfy("/object_info/FireRedTTS3VoiceClone", timeout=2, retry_s=0)))
         except Exception:
             ok = False
         _firered_state.update(at=time.monotonic(), ok=ok)

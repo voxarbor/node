@@ -454,12 +454,14 @@ class Unavailable(Exception):
     """a backend service (the local ComfyUI of fireredtts3) does not answer: the API maps it to 503"""
 
 
-def _comfy(path: str, body: bytes | None = None, ctype: str = "application/json", timeout: float = 30) -> bytes:
-    """One call to ComfyUI; it restarting or down (refused, reset, timeout) for FIRERED_RETRY_S -> Unavailable."""
+def _comfy(path: str, body: bytes | None = None, ctype: str = "application/json", timeout: float = 30,
+           retry_s: float | None = None) -> bytes:
+    """One call to ComfyUI; it restarting or down (refused, reset, timeout) for retry_s (FIRERED_RETRY_S) ->
+    Unavailable. retry_s=0: one try, for callers that must answer now."""
     import urllib.error
     import urllib.request
 
-    deadline = time.monotonic() + FIRERED_RETRY_S
+    deadline = time.monotonic() + (FIRERED_RETRY_S if retry_s is None else retry_s)
     while True:
         req = urllib.request.Request(FIRERED_URL + path, body, {"Content-Type": ctype} if body is not None else {},
                                      method="POST" if body is not None else "GET")
@@ -469,7 +471,7 @@ def _comfy(path: str, body: bytes | None = None, ctype: str = "application/json"
         except urllib.error.HTTPError:
             raise
         except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 raise Unavailable(f"fireredtts3: ComfyUI unavailable: {getattr(exc, 'reason', exc)}") from None
             time.sleep(2)
 

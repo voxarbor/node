@@ -315,8 +315,11 @@ server.shutdown()
 server.server_close()
 r = speak("custom:fr1")
 assert r.status_code == 503, (r.status_code, r.text)
+worker.FIRERED_RETRY_S = 20   # /health does not sit out the retry window: node-info gives it 3 s
 app._firered_state["at"] = 0
+t1 = time.monotonic()
 assert api.get("/health").json()["fireredtts3"]["available"] is False
+assert time.monotonic() - t1 < 2, time.monotonic() - t1
 print("comfyui down: 503 ok")
 
 # start-up drops voices of the retired OmniVoice only; delete
