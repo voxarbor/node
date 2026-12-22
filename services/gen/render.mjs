@@ -11,6 +11,7 @@ let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const job = JSON.parse(input);
 const chromiumOptions = { gl: job.gl || null };
+const TIMEOUT_MS = 120_000;  // delayRender: a big media file on a loaded node takes over Remotion's 30 s
 // the renderer of the bundle's Remotion version: the newest in /app/node_modules, older ones in /app/versions/<v>
 // (a transition: both render with the same Chrome Headless Shell, downloaded once by the newest)
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -24,7 +25,8 @@ const browserExecutable = found ? path.join(SHELLS, found) : null;  // null: the
 
 try {
   const comp = await selectComposition({ serveUrl: job.serveUrl, id: job.composition, inputProps: job.props || {},
-                                         chromiumOptions, browserExecutable, logLevel: "error" });
+                                         chromiumOptions, browserExecutable, logLevel: "error",
+                                         timeoutInMilliseconds: TIMEOUT_MS });
   const info = { frames_total: comp.durationInFrames, fps: comp.fps, width: comp.width, height: comp.height,
                  seconds: comp.durationInFrames / comp.fps };
   out({ type: "info", ...info });
@@ -36,10 +38,18 @@ try {
     process.exit(3);
   }
   const frames = b - a + 1;
+  // the encoder gets an even size (Remotion drops the odd pixel): "square pixels" is said for that one
+  const even = (n) => n - (n % 2);
   let last = 0;
+  const told = ({ renderedFrames, progress }) => {
+    const now = Date.now();
+    if (now - last <= 1000 && progress < 1) return;
+    last = now;
+    out({ type: "progress", frames_done: renderedFrames, progress: Math.min(1, renderedFrames / frames) });
+  };
   const common = { composition: comp, serveUrl: job.serveUrl, inputProps: job.props || {}, frameRange: [a, b],
                    outputLocation: job.output, chromiumOptions, browserExecutable, logLevel: "error", overwrite: true,
-                   concurrency: job.concurrency || null };
+                   concurrency: job.concurrency || null, timeoutInMilliseconds: TIMEOUT_MS, onProgress: told };
   if (job.part === "audio") {
     // audio only: WAV (Remotion's sample rate is 48 kHz); the coordinator encodes aac/opus when muxing
     await renderMedia({ ...common, codec: "wav" });
@@ -47,13 +57,12 @@ try {
     await renderMedia({
       ...common, codec: job.codec, crf: job.crf, pixelFormat: job.pix_fmt, muted: true,
       x264Preset: job.codec === "h264" ? "medium" : undefined,  // the same encoder settings on every node
-      onProgress: ({ renderedFrames, progress }) => {
-        const now = Date.now();
-        if (now - last > 1000 || progress >= 1) {
-          last = now;
-          out({ type: "progress", frames_done: renderedFrames, progress: Math.min(1, renderedFrames / frames) });
-        }
-      },
+      // the picture is the same on every node, however it takes the frames: Remotion's shared-memory capture (Linux)
+      // gives raw RGB, its fallback (Windows; Linux with /dev/shm full) screenshots, JPEG by default: yuvj420p, BT.601
+      colorSpace: "bt709", imageFormat: "png", disableSharedMemoryCapture: job.shared_memory === false,
+      // and so are the headers: only the screenshots carry an aspect ratio (1:1), and concat -c copy keeps one SPS
+      ffmpegOverride: ({ type, args }) => (type === "pre-stitcher"
+        ? [...args.slice(0, -2), "-aspect", `${even(comp.width)}:${even(comp.height)}`, ...args.slice(-2)] : args),
     });
   }
   out({ type: "done", file: job.output, frames, seconds: frames / comp.fps });

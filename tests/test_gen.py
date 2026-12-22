@@ -1,12 +1,13 @@
 """/gen Remotion Render end to end: bundles the fixture (tests/remotion-fixture), serves it as the coordinator's media,
 runs the gen image and checks info / video parts / concat / audio / errors / cancel / idempotency / cache / busy.
   python3 tests/test_gen.py <gen image>        e.g. ghcr.io/voxarbor/node-gen:<tag> or a local build
-Needs docker (and network for npm on the first run). Stdlib only. Leaves nothing running."""
+Needs docker (and network for npm on the first run) and the host's ffmpeg (psnr). Stdlib only. Leaves nothing running."""
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -19,6 +20,9 @@ NODE = "node:22.23.5-bookworm-slim"
 NET, KEY, PORT = "gentest", "gentest-key", 18780
 work = tempfile.mkdtemp(prefix="gen-test-")
 os.chmod(work, 0o777)
+cache = os.path.join(work, "cache")  # gen's /cache where it must survive a restart: a folder, so no volume to remove
+os.makedirs(cache)
+os.chmod(cache, 0o777)
 
 
 def sh(*cmd, **kw):
@@ -42,7 +46,7 @@ def build_bundle(old=None):
             f" && node -e \"const f='package.json',p=JSON.parse(require('fs').readFileSync(f));"
             f"p.dependencies.remotion=p.dependencies['@remotion/bundler']='{old}';"
             f"require('fs').writeFileSync(f,JSON.stringify(p))\"") if old else ""
-    sh("docker", "run", "--rm", "-v", f"{FIX}:/src:ro", "-v", f"{work}:/out", NODE, "sh", "-c",
+    sh("docker", "run", "--rm", "--cpus", "4", "-v", f"{FIX}:/src:ro", "-v", f"{work}:/out", NODE, "sh", "-c",
        "cp -r /src /tmp/f && cd /tmp/f && (for i in 1 2 3; do npm ci --no-audit --no-fund >/tmp/npm.log 2>&1 && exit 0; "
        "sleep 5; done; tail -20 /tmp/npm.log; exit 1)" + swap + " && mkdir -p public "
        "&& node -e \"const fs=require('fs');const sr=48000,n=sr*4,b=Buffer.alloc(44+n*2);b.write('RIFF',0);"
@@ -67,13 +71,13 @@ docker_rm("gentest-media", "gentest-gen")
 ctl = os.path.join(work, "ctl")
 os.makedirs(ctl)
 os.chmod(ctl, 0o777)
-sh("docker", "run", "-d", "--name", "gentest-media", "--network", NET, "-v", f"{media}:/m:ro", "python:3.12.12-slim",
+sh("docker", "run", "-d", "--rm", "--cpus", "1", "--name", "gentest-media", "--network", NET, "-v", f"{media}:/m:ro", "python:3.12.12-slim",
    "python", "-m", "http.server", "8000", "-d", "/m")
 
 
 def start_gen(*extra, limits=("--cpus", "3", "--memory", "4g")):
     docker_rm("gentest-gen")
-    sh("docker", "run", "-d", "--name", "gentest-gen", "--network", NET, "-p", f"127.0.0.1:{PORT}:8000",
+    sh("docker", "run", "-d", "--rm", "--name", "gentest-gen", "--network", NET, "-p", f"127.0.0.1:{PORT}:8000",
        *limits, "--cpu-shares", "128", "-e", f"API_KEY={KEY}", "-e", "GEN_MEDIA_URL=http://gentest-media:8000",
        "-e", "TTS_URL=http://nowhere:1", "-v", f"{ctl}:/ctl:ro", *extra, IMAGE)
     for _ in range(60):
@@ -129,10 +133,60 @@ def fetch(sha, path):
     assert hashlib.sha256(b).hexdigest() == sha
 
 
+# the picture every node must give, whichever way it takes the frames; the concat of the coordinator keeps one header
+PICTURE = {"pix_fmt": "yuv420p", "color_range": "tv", "color_space": "bt709", "color_transfer": "bt709",
+           "color_primaries": "bt709", "sample_aspect_ratio": "1:1"}
+
+
+def probe(path):
+    """the picture fields and the hash of the H.264 / H.265 header, by the image's ffprobe"""
+    out = sh("docker", "run", "--rm", "--cpus", "1", "--network", "none", "--entrypoint", "sh", "-v", f"{work}:/w:ro",
+             IMAGE, "-c", "F=/app/node_modules/@remotion/compositor-linux-x64-gnu; LD_LIBRARY_PATH=$F $F/ffprobe -v error "
+             "-select_streams v:0 -show_data_hash md5 -show_entries stream=width,height,extradata_hash,"
+             f"{','.join(PICTURE)} -of json /w/{os.path.basename(path)}")
+    p = json.loads(out)["streams"][0]
+    assert {k: p.get(k) for k in PICTURE} == PICTURE, (os.path.basename(path), p)
+    assert p["extradata_hash"].startswith("MD5:"), p
+    return p
+
+
+def video(jid, name, **settings):
+    assert call("POST", "/v1/jobs", job(jid, part="video", crf=23, **settings))[0] == 202
+    j = wait(jid)
+    assert j["status"] == "done", j
+    f = os.path.join(work, name)
+    fetch(j["outputs"][0]["sha256"], f)
+    assert call("DELETE", f"/v1/jobs/{jid}")[0] == 200
+    return f
+
+
+def same_pixels(a, b):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-threads", "4", "-i", a, "-i", b, "-lavfi", "psnr", "-f", "null", "-"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "average:inf" in r.stderr, (os.path.basename(a), os.path.basename(b), r.stderr[-600:])
+
+
+def temp():  # the parts' temp folders
+    return sh("docker", "exec", "gentest-gen", "sh", "-c", "ls -A /cache/tmp 2>/dev/null || true").split()
+
+
+def no_temp():
+    end = time.time() + 5
+    while temp():
+        assert time.time() < end, f"left in /cache/tmp: {temp()}"
+        time.sleep(0.2)
+
+
+# the environment of the running render.mjs ([.] keeps this shell itself out)
+CHILD_ENV = ("for p in /proc/[0-9]*; do grep -q 'render[.]mjs' $p/cmdline 2>/dev/null && tr '\\0' '\\n' < $p/environ; "
+             "done; true")
+
+
 try:
     h = start_gen()
     assert h["remotion"] == "4.0.547" and h["versions"] == ["4.0.547"], h
     assert h["slots"] == 1 and h["bundles"] == [], h
+    assert h["picture"] == "bt709" and h["platform"] == "linux", h
     # errors before any work
     st, b = call("POST", "/v1/jobs", job("bad1", foo=1))
     assert st == 422 and b"settings.foo" in b, (st, b)
@@ -180,6 +234,8 @@ try:
         fetch(o["sha256"], f)
         parts.append(f)
         assert call("DELETE", f"/v1/jobs/r-1-{n}-1")[0] == 200
+    heads = [probe(p) for p in parts]
+    no_temp()
     open(os.path.join(work, "list.txt"), "w").write("".join(f"file '/w/{os.path.basename(p)}'\n" for p in parts))
     sh("docker", "run", "--rm", "--entrypoint", "sh", "-v", f"{work}:/w", IMAGE, "-c",
        "F=/app/node_modules/@remotion/compositor-linux-x64-gnu; LD_LIBRARY_PATH=$F $F/ffmpeg -v error -y -f concat "
@@ -190,12 +246,40 @@ try:
     print(f"video parts + concat ok (120 frames); GET /v1/jobs/<id> while rendering: max {max(LAT):.2f} s")
     assert max(LAT) < 5, f"status requests blocked during a render: max {max(LAT):.1f} s"
 
+    # the two ways Remotion takes a frame: shared memory (Linux) and screenshots (GEN_SHARED_MEMORY=0, as a Windows
+    # node always does) give the same pixels and the same header; an odd size is encoded even, with square pixels
+    hevc = video("r-h265-1", "h265.mp4", codec="h265", frames=[0, 29])
+    odd = video("r-odd-1", "odd.mp4", composition="Odd", frames=[0, 9])
+    start_gen("-e", "GEN_SHARED_MEMORY=0")
+    for normal, shots in ((parts[0], video("r-s-1", "s1.mp4", frames=[0, 59])),
+                          (hevc, video("r-s-2", "s265.mp4", codec="h265", frames=[0, 29])),
+                          (odd, video("r-s-3", "sodd.mp4", composition="Odd", frames=[0, 9]))):
+        a, b = probe(normal), probe(shots)
+        assert a["extradata_hash"] == b["extradata_hash"], (os.path.basename(normal), a, b)
+        same_pixels(normal, shots)
+        print(f"{os.path.basename(normal)}: {a['width']}x{a['height']} {a['extradata_hash']}, screenshots the same")
+    assert (a["width"], a["height"]) == (320, 180), a  # Odd is 321x181
+    assert heads[0]["extradata_hash"] == heads[1]["extradata_hash"], heads  # one header for the concat
+    print("exact picture (yuv420p, tv, bt709, SAR 1:1) on both capture paths: h264, h265, odd size ok")
+    start_gen()
+
     # audio of a range and of the whole composition (WAV)
     assert call("POST", "/v1/jobs", job("r-1-a-1", part="audio"))[0] == 202
     j = wait("r-1-a-1")
     assert j["status"] == "done" and j["outputs"][0]["mime"] == "audio/wav", j
     assert abs(j["outputs"][0]["seconds"] - 4.0) < 0.05, j
-    print("audio ok")
+    assert j["frames_done"] == j["frames"] == 120, j
+    # a sound part tells its progress while it runs: render.mjs itself, a job on stdin
+    with tarfile.open(os.path.join(media, SHA)) as t:
+        t.extractall(os.path.join(work, "unpacked"), filter="data")
+    req = {"serveUrl": "/b/build", "composition": "Fixture", "part": "audio", "concurrency": 3, "gl": "swangle",
+           "output": "/tmp/a.wav"}
+    told = [json.loads(line) for line in sh(
+        "docker", "run", "--rm", "-i", "--cpus", "3", "--memory", "4g", "--network", "none", "-v",
+        f"{work}/unpacked:/b:ro", "--entrypoint", "node", IMAGE, "render.mjs", input=json.dumps(req)).splitlines()]
+    assert told[-1]["type"] == "done" and "progress" in [m["type"] for m in told[:-1]], told
+    assert [m for m in told if m["type"] == "progress"][-1]["frames_done"] == 120, told
+    print("audio ok, its progress is told")
 
     # frames out of range: error with frames_total
     call("POST", "/v1/jobs", job("r-1-x-1", frames=[100, 200]))
@@ -212,11 +296,19 @@ try:
         if json.loads(call("GET", "/v1/jobs/r-1-c-1")[1])["status"] == "running":
             break
         time.sleep(0.5)
+    child, end = {}, time.time() + 30
+    while not child and time.time() < end:
+        out = sh("docker", "exec", "gentest-gen", "sh", "-c", CHILD_ENV)
+        child = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    own = child.get("TMPDIR", "")  # the part's own temp folder, on the cache disk; never the node token (Fable #8)
+    assert own.startswith("/cache/tmp/") and child.get("TEMP") == own == child.get("TMP"), child
+    assert "API_KEY" not in child and temp() == [os.path.basename(own)], (child, temp())
     st, b = call("DELETE", "/v1/jobs/r-1-c-1")
     assert st == 200 and json.loads(b)["status"] == "canceled", (st, b)
     time.sleep(2)
     ps = sh("docker", "exec", "gentest-gen", "sh", "-c", "ps -eo comm | grep -c chrome || true").strip()
     assert ps == "0", f"chrome still running: {ps}"
+    no_temp()
     print("cancel ok")
 
     # busy: viewers on the node -> a new part waits (paused), then runs
@@ -308,7 +400,6 @@ try:
 
     # large bundles (~320 MB, three cold downloads from an HTTP/1.0 server that closes the connection): the
     # download must not take gen down (undici's fetch did, 3 of 6 times at 600 MB)
-    import tarfile
     for k in range(3):
         big = os.path.join(work, "big.tgz")
         pack = os.path.join(work, "pack")
@@ -335,9 +426,7 @@ try:
     print("GEN_PAUSE ok")
 
     # audit #22: two parts with the same bytes share one file; deleting the first keeps the second's file
-    docker_rm("gentest-gen")
-    subprocess.run(["docker", "volume", "rm", "gentest-cache"], capture_output=True)  # a clean cache for this part
-    h = start_gen("-v", "gentest-cache:/cache")
+    h = start_gen("-v", f"{cache}:/cache")  # still empty: a clean cache for this part
     for jid in ("r-d-1", "r-d-2"):
         assert call("POST", "/v1/jobs", job(jid, part="audio"))[0] == 202
     o1, o2 = wait("r-d-1")["outputs"][0], wait("r-d-2")["outputs"][0]
@@ -349,19 +438,18 @@ try:
     print("#22 shared output survives the first delete ok")
 
     # audit #11: too little disk for the output -> disk_full and no partial file; leftovers of a previous run go
-    sh("docker", "exec", "gentest-gen", "sh", "-c", f"mkdir -p /cache/bundles/.{'a' * 64}.1.part /cache/bundles/.{'b' * 64}.7.dir")
-    h = start_gen("-v", "gentest-cache:/cache", "-e", "GEN_MIN_FREE_GB=100000")
+    sh("docker", "exec", "gentest-gen", "sh", "-c", f"mkdir -p /cache/bundles/.{'a' * 64}.1.part /cache/bundles/.{'b' * 64}.7.dir /cache/tmp/old")
+    h = start_gen("-v", f"{cache}:/cache", "-e", "GEN_MIN_FREE_GB=100000")
     assert h["bundles"] == [SHA], h  # the cached bundle is kept
     left = sh("docker", "exec", "gentest-gen", "sh", "-c", "ls -A /cache/bundles /cache/out 2>/dev/null || true").split()
     assert not [x for x in left if x.endswith((".part", ".dir"))], left
+    assert temp() == [], temp()  # a temp folder of a previous run goes too
     call("POST", "/v1/jobs", job("r-f-1", part="video", frames=[0, 29]))
     j = wait("r-f-1")
     assert j["status"] == "error" and j["error_code"] == "disk_full", j
     out = sh("docker", "exec", "gentest-gen", "sh", "-c", "ls -A /cache/out 2>/dev/null || true").split()
     assert not out, out
     print("#11 disk_full before rendering, no partial file, startup cleanup ok")
-    docker_rm("gentest-gen")
-    subprocess.run(["docker", "volume", "rm", "gentest-cache"], capture_output=True)
 
     # defaults without caps (0.18.6): cores from the machine, concurrency also bounded by RAM; and the compose file
     # gives gen cpu_shares 128 and no cpu / memory limit unless GEN_CPUS / GEN_MEM are set

@@ -14,6 +14,11 @@ const Fixture = ({ title }) => {
 };
 
 export const Root = () => (
-  <Composition id="Fixture" component={Fixture} durationInFrames={120} fps={30} width={320} height={180}
-               defaultProps={{ title: "VoxArbor" }} />
+  <>
+    <Composition id="Fixture" component={Fixture} durationInFrames={120} fps={30} width={320} height={180}
+                 defaultProps={{ title: "VoxArbor" }} />
+    {/* an odd size: the video is encoded one pixel smaller each way */}
+    <Composition id="Odd" component={Fixture} durationInFrames={10} fps={30} width={321} height={181}
+                 defaultProps={{ title: "odd" }} />
+  </>
 );

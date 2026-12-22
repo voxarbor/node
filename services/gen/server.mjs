@@ -3,7 +3,7 @@
 // composition info). Bundles come from the coordinator by sha256 (via the connector) and stay in an LRU cache.
 // One job runs at a time (slots 1); a new job waits while the node serves viewers or TTS, or the machine is busy.
 import { spawn, execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -19,6 +19,11 @@ const API_KEY = env.API_KEY || "";
 const CACHE = env.GEN_CACHE_DIR || "/cache";
 const BUNDLES = path.join(CACHE, "bundles");
 const OUT = path.join(CACHE, "out");
+// a temp folder per part (Remotion copies the media there, Chrome keeps its profile): on the cache disk, not in the
+// 2 GB tmpfs, and removed with the part, so a killed render leaves nothing
+const TMP = path.join(CACHE, "tmp");
+const SHARED_MEMORY = env.GEN_SHARED_MEMORY !== "0";     // 0: frames as screenshots, as a Windows node takes them
+const PICTURE = "bt709";  // the colour profile of the video parts; the coordinator joins only parts of one profile
 const CACHE_GB = Number(env.GEN_CACHE_GB || 20);
 const MIN_FREE_GB = Number(env.GEN_MIN_FREE_GB || 10);
 const MEDIA_URL = (env.GEN_MEDIA_URL || "http://connector:8000/media").replace(/\/$/, "");
@@ -271,7 +276,9 @@ async function ensureBundle(job) {
   const head = Buffer.alloc(4);
   const fd = await fsp.open(tmp); await fd.read(head, 0, 4, 0); await fd.close();
   try {  // audit #11: a failed or too large unpack leaves nothing behind and is reported as such
-    if (WIN) await run("tar", ["-xf", tmp, "-C", work]);  // Windows tar is bsdtar: zip and tar alike
+    // Windows: its own tar (bsdtar: zip and tar alike) by full path; a `tar` on PATH may be Git's GNU one, which
+    // reads D:\ as a host
+    if (WIN) await run(path.join(env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", tmp, "-C", work]);
     else if (head[0] === 0x50 && head[1] === 0x4b) await run("unzip", ["-q", tmp, "-d", work]);
     else await run("tar", ["-xf", tmp, "-C", work, "--no-same-owner", "--no-same-permissions"]);
     // a link could point the page outside the bundle (/cache/out, /ctl): a bundle with one is refused (Fable #8)
@@ -382,14 +389,19 @@ async function work(job) {
   const req = { serveUrl: path.join(BUNDLES, job.input.sha256, meta.root), composition: s.composition, props: s.props || {},
                 part, frames: s.frames, codec: s.codec || "h264", crf: s.crf ?? 18, pix_fmt: s.pix_fmt || "yuv420p",
                 concurrency: Math.min(CORES, s.concurrency || CONCURRENCY),  // Remotion refuses more than CORES
-                gl: s.gl || GL_DEFAULT, output: file, remotion_dir: remotionDir(ver) };
+                gl: s.gl || GL_DEFAULT, output: file, remotion_dir: remotionDir(ver), shared_memory: SHARED_MEMORY };
   job.status = "running";
   const t0 = now();
   const res = await new Promise((resolve) => {
     const renderArgs = [process.execPath, path.join(HERE, "render.mjs")];
+    // short: Windows paths end at 260 characters and Chrome's profile is deep. Made without an await, so that no
+    // cancel can slip in between "running" and the spawn
+    const tmp = path.join(TMP, randomBytes(4).toString("hex"));
+    fs.mkdirSync(tmp, { recursive: true });
     const p = spawn(WIN ? renderArgs[0] : "nice", WIN ? renderArgs.slice(1) : ["-n", "10", ...renderArgs],
                     { stdio: ["pipe", "pipe", "pipe"], detached: !WIN, windowsHide: true,
-                      env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "API_KEY")) });  // the bundle's JS never sees the node token (Fable #8)
+                      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "API_KEY")),  // the bundle's JS never sees the node token (Fable #8)
+                             TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
     if (WIN) { try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* gone */ } }
     job.proc = p;
     let buf = "", stderr = "", last = null;
@@ -416,7 +428,13 @@ async function work(job) {
         killTree(p.pid);
       }
     }, 5000);
-    p.on("close", (code) => { clearInterval(watch); resolve({ code, last, stderr }); });
+    p.on("close", (code) => {
+      clearInterval(watch);
+      // not awaited: the part's status does not wait; retries: killed Chrome processes hold files for a moment
+      fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
+        .catch((e) => log("temp folder not removed:", e.message));
+      resolve({ code, last, stderr });
+    });
   });
   if (job.status === "canceled") return;
   if (job.disk_full) throw Object.assign(new Error(`the disk ran low (< ${MIN_FREE_GB / 2} GB free) while rendering`),
@@ -506,7 +524,7 @@ async function serveFile(req, res, sha) {
 
 async function health() {
   const reason = running ? null : await busyReason();
-  return { status: "ok", version: VERSION, remotion: REMOTION, device: DEVICE, gl_default: GL_DEFAULT, slots: 1,
+  return { status: "ok", version: VERSION, remotion: REMOTION, picture: PICTURE, platform: process.platform, device: DEVICE, gl_default: GL_DEFAULT, slots: 1,
            busy: Boolean(running) || Boolean(reason), busy_reason: running ? "rendering" : reason,
            paused: env.GEN_PAUSE === "1", running: running ? running.id : null, queued: queue.length,
            // finished results the coordinator has not fetched and deleted yet: the updater waits for them (#16)
@@ -582,6 +600,8 @@ setInterval(async () => {  // results the coordinator did not fetch and delete
   for (const j of [...jobs.values()]) if (j.ended && j.ended < cut) await drop(j);
 }, 300000);
 fs.rmSync(OUT, { recursive: true, force: true });  // parts of a previous run are of no use (the coordinator retries)
+try { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); }  // nor their temp folders
+catch (e) { log("temp folders not removed:", e.message); }  // a file still held (Windows) must not stop the start
 for (const d of (() => { try { return fs.readdirSync(BUNDLES); } catch { return []; } })())  // half-done downloads, unpacks
   if (/^\.[0-9a-f]{64}\.\d+\.(part|dir)$/.test(d)) fs.rmSync(path.join(BUNDLES, d), { recursive: true, force: true });
 server.listen(Number(env.PORT || 8000), env.HOST || "0.0.0.0", () => log(`gen ${VERSION}: remotion ${VERSIONS.join(" + ")}, ${DEVICE}, gl ${GL_DEFAULT}, ${CORES} of ${HOST_CORES} cores, ${(memBytes() / 1e9).toFixed(1)} GB, ${CONCURRENCY} render threads by default`));
