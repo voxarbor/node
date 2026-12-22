@@ -3,6 +3,7 @@
 #  - .github/changed.sh sees a service change in an earlier commit of a multi-commit push (HEAD~1 alone missed it)
 #  - Dockerfiles fetch sherpa models from our release copy
 #  - .github/release_manifest.py refuses a release whose v<tag> image is not the build of the tagged commit
+#  - the default image tags in compose.yaml, compose.gpu.yaml, .env.example follow VERSION
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -39,4 +40,11 @@ echo "release_manifest: refuses a v-tag that is not the commit's build ok"
 # ---------- model files come from our own releases (upstream replaced the sherpa embedding in place, 2026-12-07) ----------
 grep -n 'k2-fsa/sherpa-onnx/releases/download' "$ROOT"/services/*/Dockerfile && fail "a Dockerfile fetches a model from an upstream release"
 echo "Dockerfiles: models from voxarbor/node releases ok"
+# ---------- the default image tags (nodes without VOXARBOR_NODE_TAG in .env) are the release in VERSION ----------
+want="v$(cat "$ROOT/VERSION")"
+for f in compose.yaml compose.gpu.yaml .env.example; do
+  tags=$(grep -o 'VOXARBOR_NODE_TAG\(:-\|=\)v[0-9][0-9.]*' "$ROOT/$f" | grep -o 'v[0-9].*' | sort -u)
+  [ "$tags" = "$want" ] || fail "$f: default VOXARBOR_NODE_TAG is $(echo $tags), VERSION says $want"
+done
+echo "compose.yaml, compose.gpu.yaml, .env.example: default tags follow VERSION ok"
 echo "CI OK"
