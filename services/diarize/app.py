@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 import numpy as np
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -80,6 +81,14 @@ async def _start() -> None:
     asyncio.create_task(_reaper())
 
 
+def _died(pool) -> HTTPException:
+    """A worker process died (OOM kill, native crash): its pool never works again, the next call starts a new one."""
+    global _pool
+    if _pool is pool:
+        _pool = None
+    return HTTPException(503, "the model worker died, retry")
+
+
 async def _run(fn, *args):
     global _pool, _last_used, _busy
     async with _lock:
@@ -87,10 +96,16 @@ async def _run(fn, *args):
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
         if _pool is None:
             _pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=worker.init)
-        future = _pool.submit(fn, *args)
+        pool = _pool
+        try:
+            future = pool.submit(fn, *args)
+        except BrokenProcessPool:
+            raise _died(pool) from None
         _busy += 1
     try:
         return await asyncio.wrap_future(future)
+    except BrokenProcessPool:
+        raise _died(pool) from None
     finally:
         _busy -= 1
         _last_used = time.monotonic()

@@ -11,6 +11,7 @@ import re
 import secrets
 import time
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -144,6 +145,14 @@ class TranslateRequest(BaseModel):
         return self
 
 
+def _died(pool) -> HTTPException:
+    """A worker process died (OOM kill, native crash): its pool never works again, the next call starts a new one."""
+    global _pool
+    if _pool is pool:
+        _pool = None
+    return HTTPException(503, "the model worker died, retry")
+
+
 async def _run(fn, *args, request: Request | None = None):
     """Run fn(*args) in the model worker process (started on demand). At most QUEUE_MAX jobs wait or run (429
     above that); a job still waiting when its HTTP client disconnects is dropped instead of computed."""
@@ -153,7 +162,11 @@ async def _run(fn, *args, request: Request | None = None):
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
         if _pool is None:
             _pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=worker.init)
-        future = _pool.submit(fn, *args)
+        pool = _pool
+        try:
+            future = pool.submit(fn, *args)
+        except BrokenProcessPool:
+            raise _died(pool) from None
         _busy += 1
     try:
         waiter = asyncio.wrap_future(future)
@@ -165,6 +178,8 @@ async def _run(fn, *args, request: Request | None = None):
                 future.cancel()  # no effect once the worker has started it
                 raise HTTPException(499, "client disconnected")
         return await waiter
+    except BrokenProcessPool:
+        raise _died(pool) from None
     finally:
         _busy -= 1
         _last_used = time.monotonic()

@@ -17,6 +17,7 @@ import time
 import uuid
 from urllib.parse import quote
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 import uvicorn
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -102,6 +103,14 @@ async def _reaper() -> None:
             await asyncio.to_thread(pool.shutdown)  # off the event loop: the API stays responsive meanwhile
 
 
+def _died(on: Lane, pool) -> HTTPException:
+    """A worker process died (OOM kill, native crash): its pool never works again, the next call starts a new one."""
+    if on.pool is pool:
+        on.pool = None
+    log.error("the model worker process died")
+    return HTTPException(503, "the model worker died, retry")
+
+
 async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
     """Run fn(*args) in the worker process of lane `on` (started on demand). At most QUEUE_MAX jobs of a lane wait or
     run (429 above that); a job still waiting when its HTTP client disconnects is dropped instead of computed."""
@@ -111,8 +120,11 @@ async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
         if on.pool is None:
             on.pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=on.init)
-        token = uuid.uuid4().hex
-        future = on.pool.submit(worker.call, token, fn, *args)
+        pool, token = on.pool, uuid.uuid4().hex
+        try:
+            future = pool.submit(worker.call, token, fn, *args)
+        except BrokenProcessPool:
+            raise _died(on, pool) from None
         on.busy += 1
         if on is FIRERED:
             _comfy_holds = True
@@ -131,6 +143,8 @@ async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
         return await waiter
     except worker.Unavailable as exc:  # a backend service (ComfyUI of fireredtts3) restarting or down
         raise HTTPException(503, str(exc)) from None
+    except BrokenProcessPool:
+        raise _died(on, pool) from None
     finally:
         on.busy -= 1
         on.last_used = time.monotonic()
