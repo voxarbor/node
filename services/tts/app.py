@@ -4,6 +4,7 @@ without requests, so the idle service holds only this API process. Long texts ar
 (speech.py) that are synthesized one by one: streamed (/v1/audio/speech/stream) or as jobs with history (jobs.py)."""
 
 import asyncio
+import glob
 import io
 import multiprocessing
 import os
@@ -75,26 +76,59 @@ FIRERED_IDLE_UNLOAD = int(os.environ.get("FIRERED_IDLE_UNLOAD_S", "300"))
 _comfy_holds = False  # a job ran since ComfyUI was last told to unload
 
 
-def comfy_idle(now: float) -> bool:
+async def comfy_idle(now: float) -> bool:
     """Tells ComfyUI to unload when it may hold a model and no job ran for FIRERED_IDLE_UNLOAD s. -> whether it did."""
     global _comfy_holds
-    if not (worker.FIRERED_URL and FIRERED_IDLE_UNLOAD > 0 and _comfy_holds) or FIRERED.busy:
-        return False
-    if now - FIRERED.last_used <= FIRERED_IDLE_UNLOAD:
-        return False
-    try:
-        worker._comfy("/free", json.dumps({"unload_models": True, "free_memory": True}).encode())
-    except Exception as exc:  # ComfyUI stopped: nothing is held
-        log.info("fireredtts3: ComfyUI not told to unload: %s", exc)
-    _comfy_holds = False
+    async with FIRERED.lock:  # no job of this lane starts between the check and the unload
+        if not (worker.FIRERED_URL and FIRERED_IDLE_UNLOAD > 0 and _comfy_holds) or FIRERED.busy:
+            return False
+        if now - FIRERED.last_used <= FIRERED_IDLE_UNLOAD:
+            return False
+        try:
+            await asyncio.to_thread(worker._comfy, "/free", json.dumps({"unload_models": True, "free_memory": True})
+                                    .encode(), timeout=10, retry_s=0)
+        except Exception as exc:  # ComfyUI stopped: nothing is held
+            log.info("fireredtts3: ComfyUI not told to unload: %s", exc)
+        _comfy_holds = False
     log.info("fireredtts3: idle %d s, ComfyUI unloads the model", FIRERED_IDLE_UNLOAD)
     return True
+
+
+async def comfy_forget() -> None:
+    """Recordings of deleted or replaced voices leave ComfyUI's input folder too: <CUSTOM_DIR>/<file>.forget stays
+    until ComfyUI could be asked."""
+    if not worker.FIRERED_URL:
+        return
+    async with FIRERED.lock:
+        for marker in glob.glob(os.path.join(worker.CUSTOM_DIR, "*.forget")):
+            try:
+                await asyncio.to_thread(worker.firered_forget, os.path.basename(marker)[:-len(".forget")])
+                os.remove(marker)
+            except Exception as exc:
+                log.warning("fireredtts3: a deleted recording is still in ComfyUI, retried later: %s", exc)
+                return
+
+
+def _forget_marker(voice_id: str, sha256: str) -> str:
+    return os.path.join(worker.CUSTOM_DIR, worker.firered_name(voice_id, sha256) + ".forget")
+
+
+def drop_stale_cancels(now: float) -> None:
+    """A call whose worker died, or that had just ended when its client left, leaves its cancel file behind."""
+    for p in glob.glob(os.path.join(worker.CANCEL_DIR, "*")):
+        try:
+            if now - os.path.getmtime(p) > 2 * worker.FIRERED_TIMEOUT:  # longer than a call runs and waits for one
+                os.remove(p)
+        except OSError:
+            pass
 
 
 async def _reaper() -> None:
     while True:
         await asyncio.sleep(30)
-        await asyncio.to_thread(comfy_idle, time.monotonic())
+        await comfy_idle(time.monotonic())
+        await comfy_forget()
+        drop_stale_cancels(time.time())
         for ln in LANES:
             async with ln.lock:
                 if not ln.pool or ln.busy or time.monotonic() - ln.last_used <= IDLE_TTL:
@@ -143,6 +177,9 @@ async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
         return await waiter
     except worker.Unavailable as exc:  # a backend service (ComfyUI of fireredtts3) restarting or down
         raise HTTPException(503, str(exc)) from None
+    except worker.ComfyError as exc:
+        log.error("%s", exc)
+        raise HTTPException(500, str(exc)) from None
     except BrokenProcessPool:
         raise _died(on, pool) from None
     finally:
@@ -664,6 +701,7 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
     existed = os.path.isfile(path)
     if not existed and len(worker.custom_voices()) >= CUSTOM_MAX:
         raise HTTPException(409, f"this node holds the maximum of {CUSTOM_MAX} custom voices")
+    old = worker.custom_voices().get(voice_id) or {}
     if req.model == "fireredtts3":
         await _ref_recording(voice_id, req)
     elif os.path.isfile(os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")):  # was a voice with a recording before
@@ -674,6 +712,12 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rec, f, ensure_ascii=False)
     os.replace(tmp, path)
+    async with FIRERED.lock:
+        if old.get("model") == "fireredtts3" and (req.model != "fireredtts3" or old["sha256"] != req.sha256):
+            open(_forget_marker(voice_id, old["sha256"]), "w").close()
+        if req.model == "fireredtts3" and os.path.exists(_forget_marker(voice_id, req.sha256)):
+            os.remove(_forget_marker(voice_id, req.sha256))  # installed again before it was forgotten
+    await comfy_forget()
     return {"id": voice_id, "model": req.model, "voice": f"custom:{voice_id}", "sha256": req.sha256,
             "status": "replaced" if existed else "created"}
 
@@ -683,10 +727,14 @@ async def voices_custom_delete(voice_id: str) -> dict:
     path = os.path.join(worker.CUSTOM_DIR, f"{voice_id}.json")
     if "/" in voice_id or not os.path.isfile(path):
         raise HTTPException(404, "no such custom voice")
+    rec = worker.custom_voices().get(voice_id) or {}
+    if rec.get("model") == "fireredtts3":
+        open(_forget_marker(voice_id, rec["sha256"]), "w").close()
     os.remove(path)
     wav = os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")
     if os.path.isfile(wav):
         os.remove(wav)
+    await comfy_forget()
     return {"id": voice_id, "status": "deleted"}
 
 

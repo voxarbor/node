@@ -454,6 +454,14 @@ class Unavailable(Exception):
     """a backend service (the local ComfyUI of fireredtts3) does not answer: the API maps it to 503"""
 
 
+class ComfyError(RuntimeError):
+    """ComfyUI refused or failed something of fireredtts3: the API answers 500 with this text"""
+
+    def __init__(self, message: str, code: int = 0, body: str = ""):
+        super().__init__(message)
+        self.code, self.body = code, body  # of an HTTP error
+
+
 def _comfy(path: str, body: bytes | None = None, ctype: str = "application/json", timeout: float = 30,
            retry_s: float | None = None) -> bytes:
     """One call to ComfyUI; it restarting or down (refused, reset, timeout) for retry_s (FIRERED_RETRY_S) ->
@@ -468,34 +476,67 @@ def _comfy(path: str, body: bytes | None = None, ctype: str = "application/json"
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.read()
-        except urllib.error.HTTPError:
-            raise
+        except urllib.error.HTTPError as exc:  # as it is it does not even cross the process boundary
+            text = exc.read().decode(errors="replace")
+            raise ComfyError(f"fireredtts3: ComfyUI {path.split('?')[0]}: HTTP {exc.code}: {text[:300]}",
+                             exc.code, text) from None
         except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
             if time.monotonic() >= deadline:
                 raise Unavailable(f"fireredtts3: ComfyUI unavailable: {getattr(exc, 'reason', exc)}") from None
             time.sleep(2)
 
 
-_firered_uploaded: set[str] = set()  # names this worker process put into ComfyUI's input folder
+_firered_uploaded: dict[str, int] = {}  # name in ComfyUI's input -> the voice record (mtime) it was sent for
+
+
+def firered_name(voice_id: str, sha256: str) -> str:
+    """The recording's file in ComfyUI's input/voxarbor/."""
+    return f"{voice_id}-{sha256[:16]}.wav"
+
+
+def _comfy_upload(fname: str, wav: bytes, **kw) -> None:
+    """POST /upload/image takes any file."""
+    import uuid
+
+    b = uuid.uuid4().hex
+    body = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                    for k, v in (("type", "input"), ("subfolder", "voxarbor"), ("overwrite", "true")))
+    body += (f'--{b}\r\nContent-Disposition: form-data; name="image"; filename="{fname}"\r\n'
+             f"Content-Type: audio/wav\r\n\r\n").encode() + wav + f"\r\n--{b}--\r\n".encode()
+    _comfy("/upload/image", body, f"multipart/form-data; boundary={b}", **kw)
 
 
 def firered_upload(voice_id: str) -> str:
-    """The voice's recording into ComfyUI's input/voxarbor/ (POST /upload/image takes any file); its LoadAudio name.
-    Named by the voice's sha256: a replaced voice gets a new file, an unchanged one is sent once per worker."""
-    import uuid
-
-    rec = json.load(open(os.path.join(CUSTOM_DIR, f"{voice_id}.json"), encoding="utf-8"))
-    fname = f"{voice_id}-{rec['sha256'][:16]}.wav"
-    if fname not in _firered_uploaded:
-        wav = open(os.path.join(CUSTOM_DIR, f"{voice_id}.wav"), "rb").read()
-        b = uuid.uuid4().hex
-        body = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
-                        for k, v in (("type", "input"), ("subfolder", "voxarbor"), ("overwrite", "true")))
-        body += (f'--{b}\r\nContent-Disposition: form-data; name="image"; filename="{fname}"\r\n'
-                 f"Content-Type: audio/wav\r\n\r\n").encode() + wav + f"\r\n--{b}--\r\n".encode()
-        _comfy("/upload/image", body, f"multipart/form-data; boundary={b}", timeout=60)
-        _firered_uploaded.add(fname)
+    """The voice's recording into ComfyUI's input/voxarbor/; its LoadAudio name. Named by the voice's sha256 and sent
+    once per worker and voice record: a voice installed again is sent again (its file may have been overwritten)."""
+    path = os.path.join(CUSTOM_DIR, f"{voice_id}.json")
+    fname = firered_name(voice_id, json.load(open(path, encoding="utf-8"))["sha256"])
+    stamp = os.stat(path).st_mtime_ns
+    if _firered_uploaded.get(fname) != stamp:
+        _comfy_upload(fname, open(os.path.join(CUSTOM_DIR, f"{voice_id}.wav"), "rb").read(), timeout=60)
+        _firered_uploaded[fname] = stamp
     return f"voxarbor/{fname}"
+
+
+def firered_forget(fname: str) -> None:
+    """A recording this node no longer has: ComfyUI cannot delete an input file, so silence is written over it (if it
+    was ever sent there). Raises when ComfyUI cannot be asked."""
+    import io
+    import urllib.parse
+    import wave
+
+    try:
+        _comfy("/view?" + urllib.parse.urlencode({"filename": fname, "subfolder": "voxarbor", "type": "input"}),
+               timeout=10, retry_s=0)
+    except ComfyError as exc:
+        if exc.code == 404:
+            return
+        raise
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setparams((1, 2, SAMPLE_RATE, 0, "NONE", ""))
+        w.writeframes(bytes(SAMPLE_RATE // 5))  # 0.1 s
+    _comfy_upload(fname, buf.getvalue(), timeout=10, retry_s=0)
 
 
 def firered_workflow(text: str, ref: str, ref_text: str, settings: dict | None) -> dict:
@@ -518,7 +559,6 @@ def _firered_speak(text: str, voice_id: str, settings: dict | None):
     """One text piece through ComfyUI -> float32 mono PCM at 24 kHz. The worker runs one call at a time, so the
     node sends ComfyUI one prompt at a time; a cancelled call interrupts it."""
     import io
-    import urllib.error
     import urllib.parse
 
     import numpy as np
@@ -531,12 +571,11 @@ def _firered_speak(text: str, voice_id: str, settings: dict | None):
         try:
             pid = json.loads(_comfy("/prompt", body.encode()))["prompt_id"]
             break
-        except urllib.error.HTTPError as exc:
-            msg = exc.read().decode(errors="replace")
-            if attempt == 0 and exc.code == 400 and ref in msg:  # ComfyUI lost the file (another install, cleanup)
-                _firered_uploaded.discard(ref.split("/", 1)[1])
+        except ComfyError as exc:
+            if attempt == 0 and exc.code == 400 and ref in exc.body:  # ComfyUI lost the file (another install, cleanup)
+                _firered_uploaded.pop(ref.split("/", 1)[1], None)
                 continue
-            raise RuntimeError(f"fireredtts3: ComfyUI rejected the prompt: HTTP {exc.code}: {msg[:300]}") from None
+            raise
     deadline = time.monotonic() + FIRERED_TIMEOUT
     check_queue = time.monotonic() + FIRERED_QUEUE_CHECK_S
     history = lambda: json.loads(_comfy(f"/history/{pid}")).get(pid)
@@ -557,15 +596,15 @@ def _firered_speak(text: str, voice_id: str, settings: dict | None):
             _comfy("/interrupt", json.dumps({"prompt_id": pid}).encode())  # running: stopped
             if cancelled():
                 raise Cancelled("client gone")
-            raise RuntimeError(f"fireredtts3: no audio after {FIRERED_TIMEOUT} s")
+            raise ComfyError(f"fireredtts3: no audio after {FIRERED_TIMEOUT} s")
         time.sleep(0.3)
     st = h.get("status") or {}
     if st.get("status_str") == "error":
         err = next((m[1] for m in st.get("messages", []) if m and m[0] == "execution_error"), {})
-        raise RuntimeError(f"fireredtts3: {err.get('node_type', 'ComfyUI')}: {err.get('exception_message', st)}"[:400])
+        raise ComfyError(f"fireredtts3: {err.get('node_type', 'ComfyUI')}: {err.get('exception_message', st)}"[:400])
     out = (h.get("outputs") or {}).get("4", {}).get("audio") or []
     if not out:
-        raise RuntimeError("fireredtts3: ComfyUI returned no audio")
+        raise ComfyError("fireredtts3: ComfyUI returned no audio")
     f = out[0]
     q = urllib.parse.urlencode({"filename": f["filename"], "subfolder": f.get("subfolder", ""),
                                 "type": f.get("type", "temp")})

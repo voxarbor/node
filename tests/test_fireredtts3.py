@@ -6,6 +6,7 @@ soundfile and ffmpeg; in the image:
   docker run --rm -e API_KEY=x -v $PWD/services/tts:/app:ro -v $PWD/tests/test_fireredtts3.py:/t.py:ro \
     ghcr.io/voxarbor/node-tts:<tag> python /t.py
 or with a venv: python tests/test_fireredtts3.py (finds services/tts next to tests/)."""
+import asyncio
 import base64
 import email.parser
 import hashlib
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -32,7 +34,7 @@ class Comfy(BaseHTTPRequestHandler):
     uploads = 0
     prompts: list = []
     polls: dict = {}
-    mode = "ok"             # ok | error | hang | lost (restarted: no trace of it) | race (done as /queue is read)
+    mode = "ok"             # ok | error | hang | broken (HTTP 500) | lost (restarted: no trace of it) | race (done as /queue is read)
     calls: list = []
 
     def log_message(self, *a):
@@ -54,6 +56,12 @@ class Comfy(BaseHTTPRequestHandler):
         if self.path == "/queue":
             running = [] if C.mode in ("lost", "race") else [[i, f"p{i}", {}, {}, []] for i in range(1, len(C.prompts) + 1)]
             return self.reply(200, {"queue_running": running, "queue_pending": []})
+        if self.path.startswith("/view?") and "type=input" in self.path:
+            q = dict(urllib.parse.parse_qsl(self.path.split("?", 1)[1]))
+            data = C.files.get(f'{q["subfolder"]}/{q["filename"]}')
+            return self.reply(200, data, "audio/wav") if data is not None else self.reply(404, {})
+        if self.path.startswith("/history/") and C.mode == "broken":
+            return self.reply(500, b"Internal Server Error: disk full", "text/plain")
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[1]
             C.polls[pid] = C.polls.get(pid, 0) + 1
@@ -227,7 +235,11 @@ print("re-upload ok")
 # a failed prompt: an error that names the node and the reason
 Comfy.mode = "error"
 r = speak("custom:fr1")
-assert r.status_code == 500, r.status_code
+assert r.status_code == 500 and "CUDA out of memory" in r.json()["detail"], (r.status_code, r.text)
+Comfy.mode = "broken"   # an HTTP error of ComfyUI: said as it is
+r = speak("custom:fr1")
+assert r.status_code == 500 and "HTTP 500" in r.json()["detail"] and "disk full" in r.json()["detail"], r.text
+Comfy.mode = "error"
 try:
     worker.synthesize("Привіт.", "custom:fr1", 1.0, "multi", 0, False, "fireredtts3")
     raise AssertionError("no error")
@@ -304,10 +316,42 @@ time.sleep(1.1)
 assert api.post("/v1/text/verbalize", headers=H, json={"text": "раз"}).status_code == 200   # Holos: not its clock
 assert app.FIRERED.last_used == t0 < app.MODELS.last_used
 worker.verbalize = real_verbalize
-assert app.comfy_idle(t0 + 10) is False and ("POST", "/free") not in Comfy.calls
-assert app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 1) is True and ("POST", "/free") in Comfy.calls
-assert app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 60) is False  # told once until a job runs again
+assert asyncio.run(app.comfy_idle(t0 + 10)) is False and ("POST", "/free") not in Comfy.calls
+assert asyncio.run(app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 1)) is True and ("POST", "/free") in Comfy.calls
+assert asyncio.run(app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 60)) is False  # told once until a job runs again
 print("idle unload ok")
+
+# a replaced or deleted voice leaves ComfyUI's input folder: ComfyUI cannot delete a file, so silence is written over it
+silent = lambda name: not np.any(sf.read(io.BytesIO(Comfy.files[name]))[0])
+other = os.path.join(root, "other.wav")
+subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=5", other], check=True)
+raw2 = open(other, "rb").read()
+voice2 = dict(voice, ref_audio=base64.b64encode(raw2).decode(), sha256=hashlib.sha256(raw2).hexdigest())
+ref2 = f"voxarbor/fr2-{voice['sha256'][:16]}.wav"
+assert api.put("/v1/voices/custom/fr2", headers=H, json=voice).status_code == 200
+assert speak("custom:fr2").status_code == 200 and not silent(ref2)
+assert api.put("/v1/voices/custom/fr2", headers=H, json=voice2).status_code == 200   # replaced
+assert silent(ref2), "the old recording is still in ComfyUI"
+assert speak("custom:fr2").status_code == 200
+new = f"voxarbor/fr2-{voice2['sha256'][:16]}.wav"
+assert api.delete("/v1/voices/custom/fr2", headers=H).status_code == 200 and silent(new)
+assert api.put("/v1/voices/custom/fr2", headers=H, json=voice2).status_code == 200   # the same one again
+assert speak("custom:fr2").status_code == 200 and not silent(new), "the worker did not send it again"
+assert api.delete("/v1/voices/custom/fr2", headers=H).status_code == 200
+n = len(Comfy.files)
+assert api.put("/v1/voices/custom/fr3", headers=H, json=voice).status_code == 200   # never used: nothing to overwrite
+assert api.delete("/v1/voices/custom/fr3", headers=H).status_code == 200 and len(Comfy.files) == n
+assert not [f for f in os.listdir(worker.CUSTOM_DIR) if f.endswith(".forget")]
+print("forgotten recordings ok")
+
+# cancel files left behind (a dead worker, a call that had just ended) do not pile up
+os.makedirs(worker.CANCEL_DIR, exist_ok=True)
+for name in ("old", "new"):
+    open(os.path.join(worker.CANCEL_DIR, name), "w").close()
+os.utime(os.path.join(worker.CANCEL_DIR, "old"), (0, 0))
+app.drop_stale_cancels(time.time())
+assert os.listdir(worker.CANCEL_DIR) == ["new"], os.listdir(worker.CANCEL_DIR)
+print("stale cancel files ok")
 
 # ComfyUI down: 503 (after the retry window), and /health says so
 worker.FIRERED_RETRY_S = 1
@@ -330,4 +374,13 @@ assert api.delete("/v1/voices/custom/fr1", headers=H).status_code == 200
 assert not os.path.exists(os.path.join(worker.CUSTOM_DIR, "fr1.wav"))
 assert speak("custom:fr1").status_code == 422
 print("delete ok")
+
+# ComfyUI was down at the delete: its copy is overwritten once it is back
+ref1 = f"voxarbor/fr1-{voice['sha256'][:16]}.wav"
+assert not silent(ref1)
+server = ThreadingHTTPServer(("127.0.0.1", server.server_port), Comfy)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+asyncio.run(app.comfy_forget())
+assert silent(ref1) and not [f for f in os.listdir(worker.CUSTOM_DIR) if f.endswith(".forget")]
+print("forgotten once ComfyUI is back ok")
 print("FIREREDTTS3 OK")
