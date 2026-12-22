@@ -1,0 +1,11 @@
+# Security updates only (no version-update pull requests). Remotion stays exactly at the version the coordinator
+# renders with (services/gen and the test fixture), so Dependabot never touches it.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/services/gen", "/tests/remotion-fixture"]
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: remotion
+      - dependency-name: "@remotion/*"
