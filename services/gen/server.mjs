@@ -431,8 +431,10 @@ async function work(job) {
     p.on("close", (code) => {
       clearInterval(watch);
       // not awaited: the part's status does not wait; retries: killed Chrome processes hold files for a moment
-      fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
+      const gone = () => fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
         .catch((e) => log("temp folder not removed:", e.message));
+      gone();
+      setTimeout(gone, 2000);  // a killed Chrome (its own process group) can write its profile once more as it exits
       resolve({ code, last, stderr });
     });
   });
