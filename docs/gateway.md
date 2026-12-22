@@ -346,7 +346,7 @@ is what `/capabilities` reports as its device.
   `ref_audio` bytes), `name`, `gender`, `consent_ref`. The node keeps the recording (24 kHz mono WAV) and puts it
   into ComfyUI's `input/voxarbor/<id>-<sha256[:16]>.wav` on first use (`POST /upload/image`), again when ComfyUI
   lost it. Deleting or replacing the voice deletes the node's copy and writes 0.1 s of silence over its file in ComfyUI
-  (ComfyUI cannot delete a file), as soon as ComfyUI answers. The FLAC of each synthesized phrase stays in ComfyUI's
+  (ComfyUI cannot delete a file) within half a minute, once no FireRedTTS3 phrase is waiting and ComfyUI answers. The FLAC of each synthesized phrase stays in ComfyUI's
   temp folder, which ComfyUI empties when it starts (no delete there either). Requests without a `custom:<id>` voice: 422. `/tts/v1/voices` lists the engine with its custom voices
   (the first is the default, `null` without any).
 - Synthesis: one ComfyUI prompt per text piece: `FireRedTTS3LoadModel` (repo `FireRedTTS3-bf16`, variant

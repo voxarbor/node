@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -322,7 +323,10 @@ assert asyncio.run(app.comfy_idle(t0 + app.FIRERED_IDLE_UNLOAD + 60)) is False  
 print("idle unload ok")
 
 # a replaced or deleted voice leaves ComfyUI's input folder: ComfyUI cannot delete a file, so silence is written over it
+# (by the reaper: PUT and DELETE do not wait for ComfyUI)
 silent = lambda name: not np.any(sf.read(io.BytesIO(Comfy.files[name]))[0])
+forget = lambda: asyncio.run(app.comfy_forget())   # the reaper's step
+markers = lambda: [f for f in os.listdir(worker.CUSTOM_DIR) if f.endswith(".forget")]
 other = os.path.join(root, "other.wav")
 subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=5", other], check=True)
 raw2 = open(other, "rb").read()
@@ -331,18 +335,58 @@ ref2 = f"voxarbor/fr2-{voice['sha256'][:16]}.wav"
 assert api.put("/v1/voices/custom/fr2", headers=H, json=voice).status_code == 200
 assert speak("custom:fr2").status_code == 200 and not silent(ref2)
 assert api.put("/v1/voices/custom/fr2", headers=H, json=voice2).status_code == 200   # replaced
+forget()
 assert silent(ref2), "the old recording is still in ComfyUI"
 assert speak("custom:fr2").status_code == 200
 new = f"voxarbor/fr2-{voice2['sha256'][:16]}.wav"
-assert api.delete("/v1/voices/custom/fr2", headers=H).status_code == 200 and silent(new)
+# a phrase still waiting in ComfyUI needs the recording: nothing is written over it until the lane is free
+Comfy.mode, worker.FIRERED_TIMEOUT = "hang", 3
+t = threading.Thread(target=speak, args=("custom:fr2",))
+t.start()
+time.sleep(0.7)
+assert api.delete("/v1/voices/custom/fr2", headers=H).status_code == 200
+forget()
+assert app.FIRERED.busy == 1 and not silent(new) and markers(), "silenced under a waiting phrase"
+t.join(20)
+Comfy.mode, worker.FIRERED_TIMEOUT = "ok", 1800
+forget()
+assert silent(new) and not markers()
 assert api.put("/v1/voices/custom/fr2", headers=H, json=voice2).status_code == 200   # the same one again
 assert speak("custom:fr2").status_code == 200 and not silent(new), "the worker did not send it again"
 assert api.delete("/v1/voices/custom/fr2", headers=H).status_code == 200
+assert api.put("/v1/voices/custom/fr2", headers=H, json=voice2).status_code == 200   # back before the reaper came
+forget()
+assert not silent(new) and not markers(), "a voice installed again was silenced"
+assert api.delete("/v1/voices/custom/fr2", headers=H).status_code == 200
+forget()
 n = len(Comfy.files)
 assert api.put("/v1/voices/custom/fr3", headers=H, json=voice).status_code == 200   # never used: nothing to overwrite
-assert api.delete("/v1/voices/custom/fr3", headers=H).status_code == 200 and len(Comfy.files) == n
-assert not [f for f in os.listdir(worker.CUSTOM_DIR) if f.endswith(".forget")]
+assert api.delete("/v1/voices/custom/fr3", headers=H).status_code == 200
+forget()
+assert len(Comfy.files) == n and not markers()
 print("forgotten recordings ok")
+
+# a ComfyUI that takes the connection and never answers: PUT and DELETE do not wait for it, nor for the reaper's try
+mute = socket.socket()
+mute.bind(("127.0.0.1", 0))
+mute.listen(16)
+real_url, worker.FIRERED_URL = worker.FIRERED_URL, f"http://127.0.0.1:{mute.getsockname()[1]}"
+assert api.put("/v1/voices/custom/fr4", headers=H, json=voice).status_code == 200
+assert api.delete("/v1/voices/custom/fr4", headers=H).status_code == 200
+reaping = threading.Thread(target=forget)   # holds the lane's lock for its 10 s
+reaping.start()
+time.sleep(0.5)
+for call in (lambda: api.put("/v1/voices/custom/fr4", headers=H, json=voice),
+             lambda: api.delete("/v1/voices/custom/fr4", headers=H)):
+    t1 = time.monotonic()
+    r = call()
+    assert r.status_code == 200 and time.monotonic() - t1 < 1, (r.status_code, time.monotonic() - t1, r.text)
+reaping.join(30)
+mute.close()
+worker.FIRERED_URL = real_url
+forget()
+assert not markers()
+print("voice PUT / DELETE do not wait ok")
 
 # cancel files left behind (a dead worker, a call that had just ended) do not pile up
 os.makedirs(worker.CANCEL_DIR, exist_ok=True)

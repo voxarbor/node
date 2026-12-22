@@ -5,6 +5,7 @@ FireRedTTS3 has a worker of its own (Lane). Long texts are split into sentence g
 one by one: streamed (/v1/audio/speech/stream) or as jobs with history (jobs.py)."""
 
 import asyncio
+import contextlib
 import glob
 import io
 import multiprocessing
@@ -97,14 +98,17 @@ async def comfy_idle(now: float) -> bool:
 
 async def comfy_forget() -> None:
     """Recordings of deleted or replaced voices leave ComfyUI's input folder too: <CUSTOM_DIR>/<file>.forget stays
-    until ComfyUI could be asked."""
+    until the reaper finds the lane free (a waiting phrase may still need the file) and ComfyUI answering."""
     if not worker.FIRERED_URL:
         return
     async with FIRERED.lock:
+        if FIRERED.busy:
+            return
         for marker in glob.glob(os.path.join(worker.CUSTOM_DIR, "*.forget")):
             try:
                 await asyncio.to_thread(worker.firered_forget, os.path.basename(marker)[:-len(".forget")])
-                os.remove(marker)
+                with contextlib.suppress(FileNotFoundError):  # the voice was installed again meanwhile
+                    os.remove(marker)
             except Exception as exc:
                 log.warning("fireredtts3: a deleted recording is still in ComfyUI, retried later: %s", exc)
                 return
@@ -713,12 +717,12 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(rec, f, ensure_ascii=False)
     os.replace(tmp, path)
-    async with FIRERED.lock:
-        if old.get("model") == "fireredtts3" and (req.model != "fireredtts3" or old["sha256"] != req.sha256):
-            open(_forget_marker(voice_id, old["sha256"]), "w").close()
-        if req.model == "fireredtts3" and os.path.exists(_forget_marker(voice_id, req.sha256)):
+    # only the markers here: ComfyUI and the lane's lock are the reaper's to wait for
+    if old.get("model") == "fireredtts3" and (req.model != "fireredtts3" or old["sha256"] != req.sha256):
+        open(_forget_marker(voice_id, old["sha256"]), "w").close()
+    if req.model == "fireredtts3":
+        with contextlib.suppress(FileNotFoundError):
             os.remove(_forget_marker(voice_id, req.sha256))  # installed again before it was forgotten
-    await comfy_forget()
     return {"id": voice_id, "model": req.model, "voice": f"custom:{voice_id}", "sha256": req.sha256,
             "status": "replaced" if existed else "created"}
 
@@ -735,7 +739,6 @@ async def voices_custom_delete(voice_id: str) -> dict:
     wav = os.path.join(worker.CUSTOM_DIR, f"{voice_id}.wav")
     if os.path.isfile(wav):
         os.remove(wav)
-    await comfy_forget()
     return {"id": voice_id, "status": "deleted"}
 
 
