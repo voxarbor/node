@@ -5,6 +5,7 @@ Needs docker (and network for npm on the first run) and the host's ffmpeg (psnr)
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -138,14 +139,14 @@ PICTURE = {"pix_fmt": "yuv420p", "color_range": "tv", "color_space": "bt709", "c
            "color_primaries": "bt709", "sample_aspect_ratio": "1:1"}
 
 
-def probe(path):
+def probe(path, pix_fmt="yuv420p"):
     """the picture fields and the hash of the H.264 / H.265 header, by the image's ffprobe"""
     out = sh("docker", "run", "--rm", "--cpus", "1", "--network", "none", "--entrypoint", "sh", "-v", f"{work}:/w:ro",
              IMAGE, "-c", "F=/app/node_modules/@remotion/compositor-linux-x64-gnu; LD_LIBRARY_PATH=$F $F/ffprobe -v error "
              "-select_streams v:0 -show_data_hash md5 -show_entries stream=width,height,extradata_hash,"
              f"{','.join(PICTURE)} -of json /w/{os.path.basename(path)}")
     p = json.loads(out)["streams"][0]
-    assert {k: p.get(k) for k in PICTURE} == PICTURE, (os.path.basename(path), p)
+    assert {k: p.get(k) for k in PICTURE} == dict(PICTURE, pix_fmt=pix_fmt), (os.path.basename(path), p)
     assert p["extradata_hash"].startswith("MD5:"), p
     return p
 
@@ -160,10 +161,18 @@ def video(jid, name, **settings):
     return f
 
 
-def same_pixels(a, b):
+def same_pixels(a, b, least=float("inf")):  # least: dB of PSNR
     r = subprocess.run(["ffmpeg", "-hide_banner", "-threads", "4", "-i", a, "-i", b, "-lavfi", "psnr", "-f", "null", "-"],
                        capture_output=True, text=True)
-    assert r.returncode == 0 and "average:inf" in r.stderr, (os.path.basename(a), os.path.basename(b), r.stderr[-600:])
+    db = re.search(r"average:(inf|[0-9.]+)", r.stderr)
+    assert r.returncode == 0 and db and float(db[1]) >= least, (os.path.basename(a), os.path.basename(b), r.stderr[-600:])
+    return float(db[1])
+
+
+def ctl_write(name, data):  # atomically, as the connector does: gen must never read a half-written file
+    with open(os.path.join(ctl, name + ".tmp"), "w") as f:
+        json.dump(data, f)
+    os.replace(os.path.join(ctl, name + ".tmp"), os.path.join(ctl, name))
 
 
 def temp():  # the parts' temp folders
@@ -250,6 +259,11 @@ try:
     # node always does) give the same pixels and the same header; an odd size is encoded even, with square pixels
     hevc = video("r-h265-1", "h265.mp4", codec="h265", frames=[0, 29])
     odd = video("r-odd-1", "odd.mp4", composition="Odd", frames=[0, 9])
+    clears = [("h264", "yuv420p"), ("h265", "yuv420p"), ("h264", "yuv444p")]
+    def clear(k):
+        return [video(f"r-clear-{k}-{c}-{f}", f"clear-{k}-{c}-{f}.mp4", composition="Clear", codec=c, pix_fmt=f)
+                for c, f in clears]
+    seen = clear("shm")
     start_gen("-e", "GEN_SHARED_MEMORY=0")
     for normal, shots in ((parts[0], video("r-s-1", "s1.mp4", frames=[0, 59])),
                           (hevc, video("r-s-2", "s265.mp4", codec="h265", frames=[0, 29])),
@@ -259,6 +273,11 @@ try:
         same_pixels(normal, shots)
         print(f"{os.path.basename(normal)}: {a['width']}x{a['height']} {a['extradata_hash']}, screenshots the same")
     assert (a["width"], a["height"]) == (320, 180), a  # Odd is 321x181
+    # a page with no background: screenshots keep its transparency, which must end up on black as in the raw frames
+    # (the blend rounds differently by one step, hence not "inf")
+    for (codec, pix_fmt), normal, shots in zip(clears, seen, clear("png")):
+        assert probe(normal, pix_fmt)["extradata_hash"] == probe(shots, pix_fmt)["extradata_hash"]
+        print(f"no background, {codec} {pix_fmt}: {same_pixels(normal, shots, least=60):.1f} dB between the paths")
     assert heads[0]["extradata_hash"] == heads[1]["extradata_hash"], heads  # one header for the concat
     print("exact picture (yuv420p, tv, bt709, SAR 1:1) on both capture paths: h264, h265, odd size ok")
     start_gen()
@@ -291,7 +310,8 @@ try:
     print("render errors ok")
 
     # cancel a running part
-    call("POST", "/v1/jobs", job("r-1-c-1", frames=[0, 119], crf=0))
+    # (crf 0 is refused by Remotion for h264: such a part fails within a second and nothing running is canceled)
+    call("POST", "/v1/jobs", job("r-1-c-1", frames=[0, 119], crf=1, concurrency=1))
     for _ in range(120):
         if json.loads(call("GET", "/v1/jobs/r-1-c-1")[1])["status"] == "running":
             break
@@ -303,6 +323,7 @@ try:
     own = child.get("TMPDIR", "")  # the part's own temp folder, on the cache disk; never the node token (Fable #8)
     assert own.startswith("/cache/tmp/") and child.get("TEMP") == own == child.get("TMP"), child
     assert "API_KEY" not in child and temp() == [os.path.basename(own)], (child, temp())
+    assert json.loads(call("GET", "/v1/jobs/r-1-c-1")[1])["status"] == "running"
     st, b = call("DELETE", "/v1/jobs/r-1-c-1")
     assert st == 200 and json.loads(b)["status"] == "canceled", (st, b)
     time.sleep(2)
@@ -312,7 +333,7 @@ try:
     print("cancel ok")
 
     # busy: viewers on the node -> a new part waits (paused), then runs
-    json.dump({"viewers": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
+    ctl_write("busy.json", {"viewers": 1, "at": time.time()})
     call("POST", "/v1/jobs", job("r-1-b-1", part="info"))
     time.sleep(7)
     j = json.loads(call("GET", "/v1/jobs/r-1-b-1")[1])
@@ -326,11 +347,11 @@ try:
     h = json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health"))
     assert h.get("lease_s_max") == 86400 and "unfetched" in h, h
     assert call("POST", "/v1/jobs", {**job("r-l-1", part="info"), "lease_s": 30})[0] == 422  # under 60
-    json.dump({"viewers": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
+    ctl_write("busy.json", {"viewers": 1, "at": time.time()})
     assert call("POST", "/v1/jobs", {**job("r-l-1", part="info"), "lease_s": 60})[0] == 202
     assert call("POST", "/v1/jobs", job("r-l-2", part="info"))[0] == 202
     for _ in range(14):        # 70 s: keep the viewer "on" (busy.json older than 30 s counts as unknown)
-        json.dump({"viewers": 1, "at": time.time()}, open(os.path.join(ctl, "busy.json"), "w"))
+        ctl_write("busy.json", {"viewers": 1, "at": time.time()})
         time.sleep(5)
     j = json.loads(_call("GET", "/v1/jobs/r-l-1")[1])
     assert j["status"] == "canceled" and j["error_code"] == "lease_expired", j
@@ -370,14 +391,14 @@ try:
     print("#83 a letter split between chunks stays whole ok")
 
     # Fable #2: while the node drains, a queued part is handed back (canceled, error_code draining), not kept waiting
-    json.dump({"state": "draining"}, open(os.path.join(ctl, "status.json"), "w"))
+    ctl_write("status.json", {"state": "draining"})
     assert call("POST", "/v1/jobs", job("r-dr-1", part="info"))[0] == 202
     j = wait("r-dr-1", timeout=30)
     assert j["status"] == "canceled" and j["error_code"] == "draining", j
     os.remove(os.path.join(ctl, "status.json"))
     print("draining: queued part handed back ok")
     # the updater's step before that: a render runs elsewhere, no new part here while viewers are still served
-    json.dump({"state": "waiting_window", "render_drain": True}, open(os.path.join(ctl, "status.json"), "w"))
+    ctl_write("status.json", {"state": "waiting_window", "render_drain": True})
     assert call("POST", "/v1/jobs", job("r-dr-2", part="info"))[0] == 202
     j = wait("r-dr-2", timeout=30)
     assert j["status"] == "canceled" and j["error_code"] == "draining", j
