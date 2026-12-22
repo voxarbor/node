@@ -27,6 +27,8 @@ ENV_MODE = os.environ.get("UPDATER_MODE", "auto").strip().lower()
 HEALTH_MIN = float(os.environ.get("UPDATER_HEALTH_MIN", "10"))
 WINDOW_S = float(os.environ.get("UPDATER_WINDOW_S", "120"))
 DRAIN_S = float(os.environ.get("UPDATER_DRAIN_S", "600"))  # longest wait for running tasks before an update
+# an update that has waited this long no longer waits for a moment without streams to download (an always-busy node)
+BUSY_MAX_S = float(os.environ.get("UPDATER_BUSY_MAX_S", "3600"))
 ALLOW_DOWNGRADE = os.environ.get("UPDATER_ALLOW_DOWNGRADE", "") == "1"
 GENTLE = os.environ.get("NODE_MODE", "") == "gentle"
 TOKEN = os.environ.get("API_KEY", "")
@@ -360,6 +362,8 @@ class Updater:
         self.idle_since = None
         self.gw_down, self.gw_healed = None, 0.0  # gateway_watch
         self.drain_since = None
+        self.render_since = None  # waiting for a running render, before viewer work is refused
+        self.wanted = None  # (tag, since): how long this update has been waiting
         self._repaired = None  # release whose opus models were checked (repair)
         self._repair_at = 0.0
 
@@ -672,8 +676,8 @@ class Updater:
         cur = self.p.tag()
         self.st.set(mode=mode, desired=tag)
         if d.get("paused"):
-            if self.drain_since is not None:
-                self.drain_end()
+            self.drain_end()
+            self.wanted = None
             self.st.set(state="paused")
             self.idle_since = None
             return
@@ -682,8 +686,8 @@ class Updater:
             self.st.set(warnings=[f"VOXARBOR_NODE_TAG={cur} in .env is not a release version: "
                                   + ("updating to the coordinator's " + tag if ver(tag) else "waiting for the coordinator's version")])
         if not ver(tag) or tag == cur:
-            if self.drain_since is not None:  # the wish went away while draining
-                self.drain_end()
+            self.drain_end()  # the wish may have gone away while draining
+            self.wanted = None
             self.st.set(state="idle", available=None)
             self.repair(cur)
             return
@@ -696,8 +700,14 @@ class Updater:
             return
         self.st.set(available=tag)
         if mode == "off" or (mode == "notify" and not d.get("now")):
+            self.drain_end()
+            self.wanted = None
             self.st.set(state="available")
             return
+        if not self.wanted or self.wanted[0] != tag:
+            self.wanted = (tag, time.time())
+        since = self.wanted[1]
+        overdue = lambda: time.time() - since >= BUSY_MAX_S
         streams = busy_streams()
         quiet = streams == 0 and tts_idle()
         self.idle_since = (self.idle_since or time.time()) if quiet else None
@@ -719,19 +729,27 @@ class Updater:
         if self.st.d.get("blocked"):
             self.st.set(blocked=None, error=None)
         if tag not in self.pulled:
-            # downloads never compete with live work: only while no stream runs (gentle: only in the idle window)
-            ok_now = in_window if GENTLE else streams == 0
+            # downloads do not compete with live work: only while no stream runs (gentle: only in the idle window),
+            # unless the update has waited BUSY_MAX_S
+            ok_now = overdue() or (in_window if GENTLE else streams == 0)
             if not ok_now:
                 self.st.set(state="waiting_window")
                 return
             self.st.set(state="downloading")
-            if not self.pull(tag, man, lambda: busy_streams() == 0 and not desired().get("paused")):
+            if not self.pull(tag, man, lambda: (overdue() or busy_streams() == 0) and not desired().get("paused")):
                 self.st.set(state="waiting_window")
                 return
             self.pulled.add(tag)
         # drain: ask the coordinator for no new tasks (state "draining" in /capabilities and every ping, the connector
         # refuses new requests), let the running ones finish, then update; after DRAIN_S the update goes anyway
         if self.drain_since is None:
+            # a running render first (it may take hours): gen takes no new part (render_drain), viewers are still served
+            if gen_busy()[0]:
+                self.render_since = self.render_since or time.time()
+                if time.time() - self.render_since < GEN_DRAIN_S:
+                    self.st.set(state="waiting_window", render_drain=True)
+                    return
+            self.st.set(render_drain=None)
             self.drain_since = time.time()
             self.st.set(state="draining", draining_since=now_iso(), drain_timeout_s=int(DRAIN_S))
             log(f"draining before the update to {tag} (up to {DRAIN_S:.0f} s)")
@@ -745,14 +763,15 @@ class Updater:
         if not quiet and waited < DRAIN_S:
             return
         rendering, waiting = gen_busy()  # viewers are not enough: /gen jobs and their files too (#16)
-        if (rendering and waited < GEN_DRAIN_S) or (waiting and waited < DRAIN_S):
+        render_waited = time.time() - (self.render_since or self.drain_since)
+        if (rendering and render_waited < GEN_DRAIN_S) or (waiting and waited < DRAIN_S):
             return  # a running part may take long; a queue or an unfetched file gets the viewers' drain time
         self.drain_end()
         self.apply(tag, man)
 
     def drain_end(self):
-        self.drain_since = None
-        self.st.set(draining_since=None, drain_timeout_s=None)
+        self.drain_since = self.render_since = None
+        self.st.set(draining_since=None, drain_timeout_s=None, render_drain=None)
 
     def join_code_cleanup(self):
         """the one-time join code has no use after the connector enrolled: it leaves .env"""

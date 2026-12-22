@@ -123,6 +123,7 @@ applied = []
 u.p.tag = lambda: "v9.9.8"
 u.st = type("S", (), {"set": lambda self, **kw: None, "d": {}})()
 u.prepared, u.pulled, u.drain_since, u.idle_since = {"v9.9.9": {"files": {}}}, {"v9.9.9"}, None, None
+u.render_since = u.wanted = None
 u.apply = lambda tag, man: applied.append(tag)
 u.drain_end = lambda: setattr(u, "drain_since", None)
 u.repair = lambda cur: None
@@ -148,12 +149,11 @@ applied.clear()
 wish["version"] = "v9.9.9"
 u.drain_since = None
 upd.DRAIN_S, upd.GEN_DRAIN_S = 100, 10800
-u.step()                        # starts draining
-u.drain_since -= 200            # past the viewers' drain
-u.step()
-assert not applied, "applied while a /gen part was rendering"
+u.step()                        # the render is waited for first, viewers not refused yet (0.18.24)
+assert not applied and u.drain_since is None, "applied, or draining, while a /gen part was rendering"
 gen.update(running=None, unfetched=1)
-u.drain_since += 150            # 50 s into the drain
+u.step()                        # rendered: starts draining
+u.drain_since -= 50             # 50 s into the drain
 u.step()
 assert not applied, "applied while a /gen result waited for the coordinator"
 u.drain_since -= 100            # 150 s: an unfetched file does not hold it longer than DRAIN_S

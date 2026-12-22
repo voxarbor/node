@@ -121,7 +121,11 @@ async function sampleLoad() {
   load.external = now() - load.busySince >= 60;
 }
 
-const draining = () => readJSON(path.join(CTL, "status.json"))?.state === "draining";
+// the updater drains: "draining", or before it (render_drain) waiting for the running render with viewers still served
+const draining = () => {
+  const s = readJSON(path.join(CTL, "status.json"));
+  return s?.state === "draining" || (s?.state === "waiting_window" && s?.render_drain === true);
+};
 
 // why a new part may not start now (null = it may)
 async function busyReason() {

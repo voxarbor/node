@@ -72,8 +72,10 @@ Effective mode = the stricter of `.env` `UPDATER_MODE` (auto | notify | off, def
 All of: `busy.json` fresh (< 30 s) with 0 streams for 2 minutes; TTS `/health` busy 0 and jobs 0; not `paused`.
 `paused` blocks everything, downloads included, and `now` does not override it (pause = «don't touch my PC»).
 Downloads (images by digest) run only while the node has no stream (a stream starting cancels the pull, it resumes
-later), so they never compete with live work; with `NODE_MODE=gentle` only inside the 2-minute idle window. The
-window itself is needed for `up -d` (~1 min of downtime).
+later), so they never compete with live work; with `NODE_MODE=gentle` only inside the 2-minute idle window. A node
+that is always busy would never get there: once an update has waited `UPDATER_BUSY_MAX_S` (3600 s), it is downloaded
+regardless of streams and the download is not cancelled (`paused` still stops it, and the hour starts again). The
+draining below then bounds the wait before `up -d` (~1 min of downtime).
 
 Cheap local checks: only this container's own compose project; manifest images only `ghcr.io/voxarbor/node-*`,
 `ghcr.io/speaches-ai/speaches` and `caddy`, always `repo@sha256:…` matching the reference's repository.
@@ -105,11 +107,15 @@ The updater also removes `NODE_JOIN_CODE` from `.env` once the connector is enro
 
 ## Draining before an update (since 0.16.5)
 
-Once the update's images are local, the updater does not wait for a quiet moment any more: it sets
+Once the update's images are local, the updater does not wait for a quiet moment any more.
+
+A running render comes first (it can take hours; since 0.18.24): while `/gen` renders, the state is `waiting_window`,
+viewer work is still accepted, and `gen` takes no new part (`render_drain` in `status.json`; a queued part is handed
+back with `draining`), for at most `UPDATER_GEN_DRAIN_S` (10800 s). Then it sets
 `state: "draining"` (in `/capabilities.updater` with `draining_since` and `drain_timeout_s`, and in every node ping as
 `updater: {state, seq}` with the same `seq`). The coordinator then gives the node no new tasks; the connector
 refuses a new request with the `res_error` code `draining` (re-send it elsewhere, no penalty). Running work — coordinator
-streams and TTS jobs — finishes; diarization sessions are not waited for (the coordinator moves them). When nothing
+streams and TTS jobs — finishes; diarization sessions are not waited for (the coordinator moves them). `/gen` results not yet fetched and queued parts hold it for the same time. When nothing
 runs, or after `drain_timeout_s` (`UPDATER_DRAIN_S`, 600 s), the update is applied (~1 min) and the state goes back to
 `idle`. Pause and a withdrawn wish end the draining. Updating the nodes one by one is the coordinator's part: the next
 node gets its `update.version` once the previous one reports `idle`, `last_update.ok` for that version and is healthy.

@@ -284,6 +284,13 @@ try:
     assert j["status"] == "canceled" and j["error_code"] == "draining", j
     os.remove(os.path.join(ctl, "status.json"))
     print("draining: queued part handed back ok")
+    # the updater's step before that: a render runs elsewhere, no new part here while viewers are still served
+    json.dump({"state": "waiting_window", "render_drain": True}, open(os.path.join(ctl, "status.json"), "w"))
+    assert call("POST", "/v1/jobs", job("r-dr-2", part="info"))[0] == 202
+    j = wait("r-dr-2", timeout=30)
+    assert j["status"] == "canceled" and j["error_code"] == "draining", j
+    os.remove(os.path.join(ctl, "status.json"))
+    print("render_drain: queued part handed back ok")
 
     # Fable #8: a bundle with a symbolic link (a way out of the bundle for the page) is refused
     lk = tempfile.mkdtemp(dir=work)

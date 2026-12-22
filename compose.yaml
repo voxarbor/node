@@ -209,6 +209,7 @@ services:
       UPDATER_MODE: ${UPDATER_MODE:-auto}
       UPDATER_HEALTH_MIN: ${UPDATER_HEALTH_MIN:-10}
       UPDATER_ALLOW_DOWNGRADE: ${UPDATER_ALLOW_DOWNGRADE:-0}
+      UPDATER_BUSY_MAX_S: ${UPDATER_BUSY_MAX_S:-3600}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - .:/node                   # this folder (compose files, .env); seen at its host path inside the updater
