@@ -160,13 +160,17 @@ async def _run(fn, *args, request: Request | None = None):
     async with _lock:
         if _busy >= QUEUE_MAX:
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
-        if _pool is None:
-            _pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=worker.init)
-        pool = _pool
-        try:
-            future = pool.submit(fn, *args)
-        except BrokenProcessPool:
-            raise _died(pool) from None
+        for again in (True, False):
+            if _pool is None:
+                _pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=worker.init)
+            pool = _pool
+            try:
+                future = pool.submit(fn, *args)
+                break
+            except BrokenProcessPool:  # it died while idle: nothing was lost, a new one takes the job (once)
+                error = _died(pool)
+                if not again:
+                    raise error from None
         _busy += 1
     try:
         waiter = asyncio.wrap_future(future)

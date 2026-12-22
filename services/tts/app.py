@@ -157,13 +157,18 @@ async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
     async with on.lock:
         if on.busy >= QUEUE_MAX:
             raise HTTPException(429, f"busy: {QUEUE_MAX} jobs queued, retry later")
-        if on.pool is None:
-            on.pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=on.init)
-        pool, token = on.pool, uuid.uuid4().hex
-        try:
-            future = pool.submit(worker.call, token, fn, *args)
-        except BrokenProcessPool:
-            raise _died(on, pool) from None
+        token = uuid.uuid4().hex
+        for again in (True, False):
+            if on.pool is None:
+                on.pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=on.init)
+            pool = on.pool
+            try:
+                future = pool.submit(worker.call, token, fn, *args)
+                break
+            except BrokenProcessPool:  # it died while idle: nothing was lost, a new one takes the job (once)
+                error = _died(on, pool)
+                if not again:
+                    raise error from None
         on.busy += 1
         if on is FIRERED:
             _comfy_holds = True

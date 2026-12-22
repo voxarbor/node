@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import traceback
+from concurrent.futures.process import BrokenProcessPool
 
 SERVICES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "services")
 
@@ -31,16 +32,33 @@ async def check(service: str) -> None:
         except HTTPException as exc:
             assert exc.status_code == 503, exc.status_code
         assert await call(len, "abcd") == 4 and busy() == 0
-    # it died while idle: nobody was waiting, the next call finds the pool broken
+    # it died while idle: nothing was running, so the next call gets a new worker and its answer, not a 503
     pool = app.MODELS.pool if service == "tts" else app._pool
     for p in list(pool._processes.values()):
         p.kill()
     await asyncio.sleep(0.5)
+    assert await call(len, "abc") == 3 and busy() == 0
+    # submitted once more, not for ever: a new pool that is broken at once is the 503
+    made = []
+
+    class Broken:
+        def __init__(self, *a, **k):
+            made.append(self)
+
+        def submit(self, *a):
+            raise BrokenProcessPool("dead")
+
+    app.ProcessPoolExecutor = Broken
+    if service == "tts":
+        app.MODELS.pool = None
+    else:
+        app._pool = None
     try:
         await call(len, "abc")
+        raise AssertionError("no error")
     except HTTPException as exc:
         assert exc.status_code == 503, exc.status_code
-    assert await call(len, "abc") == 3 and busy() == 0
+    assert len(made) == 2 and busy() == 0, len(made)
     print(service, "dead worker ok")
 
 
