@@ -288,7 +288,9 @@ def models(services: dict) -> list[dict]:
                 "pyannote/segmentation-3.0 + wespeaker_en_voxceleb_resnet34_LM", "mit, apache-2.0")
     ge = services.get("gen") or {}
     if ge.get("remotion"):  # compose profile gen is on and the service answers
-        add("remotion", "render", "remotion", "gen", dict(ge, loaded=True), f"remotion@{ge['remotion']}", "remotion",
+        # "+bt709": the coordinator gives the parts of one job to one revision, so old and new pictures never mix
+        revision = f"remotion@{ge['remotion']}" + (f"+{ge['picture']}" if ge.get("picture") else "")
+        add("remotion", "render", "remotion", "gen", dict(ge, loaded=True), revision, "remotion",
             device=ge.get("device") or "cpu", vram=1.0)
         out[-1].update(busy=bool(ge.get("busy")), paused=bool(ge.get("paused")), busy_reason=ge.get("busy_reason"),
                        settings=ge.get("settings") or NO_SETTINGS, bundles=ge.get("bundles") or [],
@@ -296,6 +298,8 @@ def models(services: dict) -> list[dict]:
                        perf=ge.get("perf"), slots=ge.get("slots", 1))
         if ge.get("lease_s_max"):  # gen 0.1.7+: POST /gen/v1/jobs takes lease_s (60..lease_s_max), audit #38
             out[-1]["lease_s_max"] = ge["lease_s_max"]
+        if ge.get("platform"):  # gen 0.3.3+: "linux" | "win32" (the coordinator prefers Linux nodes)
+            out[-1]["platform"] = ge["platform"]
     return out
 
 
@@ -385,7 +389,7 @@ def _probe(name: str, url: str, st: dict) -> dict:
         elif name == "gen":
             s.update({k: h.get(k) for k in ("remotion", "busy", "busy_reason", "paused", "running", "queued",
                                             "bundles", "perf", "settings", "versions", "slots", "cores",
-                                            "cpu_free_cores", "lease_s_max")},
+                                            "cpu_free_cores", "lease_s_max", "picture", "platform")},
                      engine="remotion", model=f"Remotion {h.get('remotion')} + Chrome Headless Shell",
                      model_revision=h.get("remotion"), device=h.get("device") or "cpu",
                      endpoints=["/v1/jobs", "/v1/files"])

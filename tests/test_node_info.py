@@ -36,6 +36,18 @@ e = ni._probe("gen", "http://gen:8000", {}) if hasattr(ni, "_probe") else {}
 assert e.get("lease_s_max") == 86400, e
 assert {x["id"]: x for x in ni.models({"gen": e})}["remotion"]["lease_s_max"] == 86400
 print("#38 lease_s_max from gen /health reaches models[] ok")
+# the picture profile marks the revision (the coordinator joins only parts of one revision); the OS is passed on
+new = dict(gen, remotion="4.0.547", versions=["4.0.547"], picture="bt709", platform="win32")
+m = {x["id"]: x for x in ni.models({"gen": new})}["remotion"]
+assert m["revision"] == "remotion@4.0.547+bt709" and m["versions"] == ["4.0.547"] and m["platform"] == "win32", m
+m = {x["id"]: x for x in ni.models({"gen": gen})}["remotion"]  # an older gen says neither
+assert m["revision"] == "remotion@4.0.545" and "platform" not in m, m
+ni.get = lambda url, auth=True, timeout=5: dict(new, status="ok")
+e = ni._probe("gen", "http://gen:8000", {})
+assert e.get("picture") == "bt709" and e.get("platform") == "win32", e
+m = {x["id"]: x for x in ni.models({"gen": e})}["remotion"]
+assert m["revision"] == "remotion@4.0.547+bt709" and m["platform"] == "win32", m
+print("picture marks the revision, platform reaches services.gen and models[] ok")
 # audit #86: services are probed in parallel: three that each answer in 2 s take about 2 s, not 6
 import time as _t
 ni.static_info = lambda: {}
