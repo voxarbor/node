@@ -40,6 +40,10 @@ try {
   const frames = b - a + 1;
   // the encoder gets an even size (Remotion drops the odd pixel): "square pixels" is said for that one
   const even = (n) => n - (n % 2);
+  // screenshots are png on a transparent page, and the conversion to yuv would drop the alpha (a fade would come out
+  // at full strength): blend onto black first. "copy," marks the raw frames of shared memory, which are on black
+  const onBlack = (args) => args.map((v, i) => (args[i - 1] === "-vf" && !v.startsWith("copy,")
+    ? `scale=alphablend=uniform_color,format=rgb24,${v}` : v));
   let last = 0;
   const told = ({ renderedFrames, progress }) => {
     const now = Date.now();
@@ -62,7 +66,7 @@ try {
       colorSpace: "bt709", imageFormat: "png", disableSharedMemoryCapture: job.shared_memory === false,
       // and so are the headers: only the screenshots carry an aspect ratio (1:1), and concat -c copy keeps one SPS
       ffmpegOverride: ({ type, args }) => (type === "pre-stitcher"
-        ? [...args.slice(0, -2), "-aspect", `${even(comp.width)}:${even(comp.height)}`, ...args.slice(-2)] : args),
+        ? [...onBlack(args.slice(0, -2)), "-aspect", `${even(comp.width)}:${even(comp.height)}`, ...args.slice(-2)] : args),
     });
   }
   out({ type: "done", file: job.output, frames, seconds: frames / comp.fps });

@@ -13,6 +13,19 @@ const Fixture = ({ title }) => {
   );
 };
 
+// no background: a fade, a translucent box and a glow, over nothing
+const Clear = () => {
+  const frame = useCurrentFrame();
+  const box = { position: "absolute", top: 40, width: 80, height: 80 };
+  return (
+    <AbsoluteFill>
+      <div style={{ ...box, left: 20, background: "#c33", opacity: interpolate(frame, [0, 9], [0.1, 0.9]) }} />
+      <div style={{ ...box, left: 120, background: "rgba(255,255,255,0.5)" }} />
+      <div style={{ ...box, left: 220, boxShadow: "0 0 30px 10px rgba(255,200,0,0.5)" }} />
+    </AbsoluteFill>
+  );
+};
+
 export const Root = () => (
   <>
     <Composition id="Fixture" component={Fixture} durationInFrames={120} fps={30} width={320} height={180}
@@ -20,5 +33,6 @@ export const Root = () => (
     {/* an odd size: the video is encoded one pixel smaller each way */}
     <Composition id="Odd" component={Fixture} durationInFrames={10} fps={30} width={321} height={181}
                  defaultProps={{ title: "odd" }} />
+    <Composition id="Clear" component={Clear} durationInFrames={10} fps={30} width={320} height={180} />
   </>
 );

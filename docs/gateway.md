@@ -407,7 +407,7 @@ Model `remotion` (kind `render`) renders one part of a Remotion composition per 
   Errors: `frames_out_of_range` (with `frames_total`), `no_composition`, `unsupported_remotion_version`,
   `input_unavailable`, `input_corrupt`, `disk_full`, `render_failed`.
 - Exact picture (gen 0.3.3+, the same on every node): H.264 High or H.265, `yuv420p` or `yuv444p` as asked, limited
-  range (`tv`), converted and tagged as `bt709`, SAR 1:1 (an odd composition size loses one pixel). gen `/health` and
+  range (`tv`), converted and tagged as `bt709`, SAR 1:1 (an odd composition size loses one pixel); where a page has no background the picture is black. gen `/health` and
   `services.gen` say `picture: "bt709"` and `platform` (`linux` | `win32`), `models[]` `remotion` says `platform` and
   adds the profile to `revision` (`remotion@<version>+bt709`), so parts of old and new pictures are not joined.
   `GEN_SHARED_MEMORY=0` takes the frames as screenshots, as a Windows node always does: slower, the same picture.
