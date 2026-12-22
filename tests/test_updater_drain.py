@@ -19,7 +19,7 @@ node = {"streams": 2, "gen": (False, False), "paused": False}
 upd.busy_streams = lambda: node["streams"]
 upd.tts_idle = lambda: not node["streams"]
 upd.gen_busy = lambda: node["gen"]
-upd.desired = lambda: {"version": "v0.2.0", "paused": node["paused"]}
+upd.desired = lambda: {"version": node.get("version", "v0.2.0"), "paused": node["paused"]}
 upd.fetch_release = lambda tag, dest: {"files": {}, "images": {}}
 p = type("P", (), {"wd": ctl, "files": [], "tag": lambda self: "v0.1.0"})()
 done = []
@@ -72,4 +72,39 @@ u.drain_since = u.render_since = u.wanted = None
 assert step() == "waiting_window" and status()["render_drain"] is True
 node["paused"] = True
 assert step(5) == "paused" and not status().get("render_drain") and u.render_since is None
+
+# a new version asked for while draining for the previous one: its own hour, its own drain; live viewers are not cut
+def fresh(**kw):
+    done.clear()
+    u.drain_since = u.render_since = u.wanted = None
+    u.pulled.clear()
+    node.update(streams=2, gen=(False, False), paused=False, version="v0.2.0", **kw)
+
+
+fresh()
+assert step() == "waiting_window" and step(3600) == "draining"
+node["version"] = "v0.3.0"
+assert step(300) == "waiting_window" and not done, status()      # viewers are accepted again while it waits
+old = u.drain_since
+assert step(3600) == "draining" and not done, (done, status())  # reported, and its drain time starts now
+assert u.drain_since == now[0] != old and status()["draining_since"]
+# the same during the render wait: gen takes parts again, nothing of the old wait is left
+fresh()
+node["gen"] = (True, False)
+assert step() == "waiting_window" and step(3600) == "waiting_window" and status()["render_drain"] is True
+node["version"] = "v0.3.0"
+assert step(5) == "waiting_window" and not status().get("render_drain") and u.render_since is None, status()
+print("new version starts its own wait ok")
+
+# one missed gen /health must not refuse viewers for the whole render: back to the render wait
+fresh()
+node["streams"] = 0
+assert step() == "draining"             # gen did not answer: looked idle
+node["gen"] = (True, False)
+assert step(15) == "waiting_window" and status()["render_drain"] is True and not done, status()
+assert u.drain_since is None and not status().get("draining_since")
+assert step(upd.GEN_DRAIN_S + 1) == "draining"      # still bounded by the render's own limit
+step(upd.DRAIN_S + 1)
+assert done == ["v0.2.0"], (done, status())
+print("missed gen health ok")
 print("UPDATER DRAIN OK")

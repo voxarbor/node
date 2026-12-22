@@ -706,6 +706,7 @@ class Updater:
             self.st.set(state="available")
             return
         if not self.wanted or self.wanted[0] != tag:
+            self.drain_end()  # a drain begun for another version is not this one's
             self.wanted = (tag, time.time())
         since = self.wanted[1]
         overdue = lambda: time.time() - since >= BUSY_MAX_S
@@ -761,12 +762,16 @@ class Updater:
             return
         quiet = busy_streams() == 0 and tts_idle()
         waited = time.time() - self.drain_since
-        if not quiet and waited < DRAIN_S:
-            return
         rendering, waiting = gen_busy()  # viewers are not enough: /gen jobs and their files too (#16)
-        render_waited = time.time() - (self.render_since or self.drain_since)
-        if (rendering and render_waited < GEN_DRAIN_S) or (waiting and waited < DRAIN_S):
-            return  # a running part may take long; a queue or an unfetched file gets the viewers' drain time
+        render_since = self.render_since or self.drain_since
+        if rendering and time.time() - render_since < GEN_DRAIN_S:
+            # gen did not answer when the drain began and looked idle: back to the render wait, viewers are served
+            self.drain_end()
+            self.render_since = render_since
+            self.st.set(state="waiting_window", render_drain=True)
+            return
+        if (not quiet or waiting) and waited < DRAIN_S:
+            return  # a queue or an unfetched file gets the viewers' drain time
         self.drain_end()
         self.apply(tag, man)
 
