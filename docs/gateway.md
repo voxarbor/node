@@ -406,6 +406,13 @@ Model `remotion` (kind `render`) renders one part of a Remotion composition per 
   `frames` or of the whole composition; info `[{frames_total, fps, width, height, seconds}]` without rendering.
   Errors: `frames_out_of_range` (with `frames_total`), `no_composition`, `unsupported_remotion_version`,
   `input_unavailable`, `input_corrupt`, `disk_full`, `render_failed`.
+- Exact picture (gen 0.3.3+, the same on every node): H.264 High or H.265, `yuv420p` or `yuv444p` as asked, limited
+  range (`tv`), converted and tagged as `bt709`, SAR 1:1 (an odd composition size loses one pixel). gen `/health` and
+  `services.gen` say `picture: "bt709"` and `platform` (`linux` | `win32`), `models[]` `remotion` says `platform` and
+  adds the profile to `revision` (`remotion@<version>+bt709`), so parts of old and new pictures are not joined.
+  `GEN_SHARED_MEMORY=0` takes the frames as screenshots, as a Windows node always does: slower, the same picture.
+- Temp files of a part (media copies, Chrome's profile) go to its own folder under `tmp/` in the gen cache
+  (`/cache/tmp`, on disk), removed when the part ends however it ends, and at start.
 - `GET /gen/v1/files/{sha256}` (Range) → the part; kept until `DELETE /gen/v1/jobs/{id}` or 2 h.
   `DELETE` also cancels a running part at once (the render process and its Chrome are killed).
 - Bundle: the archive (tar.gz or zip) of `remotion bundle` output with `package.json` or `package-lock.json`
@@ -485,7 +492,7 @@ The services also run as plain processes (Windows included); the Docker node nee
   idle reaper. tts and diarize keep their device and cancel files in the system temp dir (`TMPDIR`; `/tmp` on Linux).
   `FIRERED_COMFY_URL` turns on the model `fireredtts3` (above).
 - gen: `HOST` / `PORT` (default `0.0.0.0:8000`). On Windows render.mjs runs at below-normal priority (no `nice`),
-  a cancel ends its tree with `taskkill /T /F`, bundles unpack with the system `tar` (zip and tar), and the renderer
+  a cancel ends its tree with `taskkill /T /F`, bundles unpack with `%SystemRoot%\System32\tar.exe` (zip and tar), and the renderer
   uses `chrome-headless-shell(.exe)` under `node_modules/.remotion` or finds its own. Remotion stays 4.0.547.
 - translate: `OPUS_DIR` = the unpacked `opus-mt/` of the release asset `opus-mt-<opus_models_tag>.tgz` (Opus-MT
   tc-big, CTranslate2 int8, with `.models-version`); its sha256 is a line of the release's signed `SHA256SUMS`.
