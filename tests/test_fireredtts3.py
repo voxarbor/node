@@ -32,7 +32,7 @@ class Comfy(BaseHTTPRequestHandler):
     uploads = 0
     prompts: list = []
     polls: dict = {}
-    mode = "ok"             # ok | error | hang
+    mode = "ok"             # ok | error | hang | lost (restarted: no trace of it) | race (done as /queue is read)
     calls: list = []
 
     def log_message(self, *a):
@@ -51,10 +51,13 @@ class Comfy(BaseHTTPRequestHandler):
         C.calls.append(("GET", self.path))
         if self.path == "/object_info/FireRedTTS3VoiceClone":
             return self.reply(200, {"FireRedTTS3VoiceClone": {"input": {}}})
+        if self.path == "/queue":
+            running = [] if C.mode in ("lost", "race") else [[i, f"p{i}", {}, {}, []] for i in range(1, len(C.prompts) + 1)]
+            return self.reply(200, {"queue_running": running, "queue_pending": []})
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[1]
             C.polls[pid] = C.polls.get(pid, 0) + 1
-            if C.mode == "hang" or C.polls[pid] < 2:   # running for one poll, then done
+            if C.mode in ("hang", "lost") or C.polls[pid] < 2 or (C.mode == "race" and ("GET", "/queue") not in C.calls):   # running for one poll, then done
                 return self.reply(200, {})
             if C.mode == "error":
                 return self.reply(200, {pid: {"status": {"status_str": "error", "completed": False, "messages": [
@@ -218,6 +221,16 @@ try:
 except RuntimeError as exc:
     assert "FireRedTTS3VoiceClone" in str(exc) and "CUDA out of memory" in str(exc), exc
 print("execution error ok")
+
+# ComfyUI restarted mid-prompt: neither in its history nor its queue -> 503 within seconds, not after 30 min
+Comfy.mode, worker.FIRERED_TIMEOUT = "lost", 30
+t1 = time.monotonic()
+r = speak("custom:fr1")
+assert r.status_code == 503 and "lost" in r.text and time.monotonic() - t1 < 8, (r.status_code, time.monotonic() - t1, r.text)
+Comfy.mode, Comfy.calls = "race", []   # it finished between the two reads: the second /history has it
+assert speak("custom:fr1").status_code == 200
+Comfy.mode, worker.FIRERED_TIMEOUT = "ok", 1800
+print("lost prompt ok")
 
 # cancel: the client went away while ComfyUI works: the prompt is dropped from the queue and interrupted
 Comfy.mode, Comfy.calls = "hang", []

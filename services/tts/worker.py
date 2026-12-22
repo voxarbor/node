@@ -65,6 +65,7 @@ FIRERED_LOADER = {"repo": "FireRedTTS3-bf16", "variant": "fireredtts3_base", "dt
                   "attention": "sdpa", "download_if_missing": False}
 FIRERED_TIMEOUT = 1800  # s for one prompt: the first one loads ~7 GB of weights; ComfyUI may be busy with others
 FIRERED_RETRY_S = 20  # s a restarting ComfyUI may not answer before a call is 503
+FIRERED_QUEUE_CHECK_S = 2  # how often a prompt with no history yet is looked up in ComfyUI's queue
 STRESS = os.environ.get("TTS_STRESS", "accentuk")  # accentuk | word-stress
 ACCENTUK_MODE = os.environ.get("ACCENTUK_MODE", "light")  # light (CT2 INT8) | full (FP32 + spaCy TRF)
 VERBALIZER = os.environ.get("TTS_VERBALIZER", "accentuk")  # accentuk (span model) | m2m100 (seq2seq, slower)
@@ -535,10 +536,20 @@ def _firered_speak(text: str, voice_id: str, settings: dict | None):
                 continue
             raise RuntimeError(f"fireredtts3: ComfyUI rejected the prompt: HTTP {exc.code}: {msg[:300]}") from None
     deadline = time.monotonic() + FIRERED_TIMEOUT
+    check_queue = time.monotonic() + FIRERED_QUEUE_CHECK_S
+    history = lambda: json.loads(_comfy(f"/history/{pid}")).get(pid)
     while True:
-        h = json.loads(_comfy(f"/history/{pid}")).get(pid)
+        h = history()
         if h:  # in the history once it finished (done or failed)
             break
+        if time.monotonic() > check_queue:
+            q = json.loads(_comfy("/queue"))
+            if not any(item[1] == pid for item in q.get("queue_running", []) + q.get("queue_pending", [])):
+                h = history()  # it may have finished between the two reads
+                if h:
+                    break
+                raise Unavailable("fireredtts3: ComfyUI lost the prompt (restarted?)")
+            check_queue = time.monotonic() + FIRERED_QUEUE_CHECK_S
         if cancelled() or time.monotonic() > deadline:
             _comfy("/queue", json.dumps({"delete": [pid]}).encode())  # still waiting: dropped
             _comfy("/interrupt", json.dumps({"prompt_id": pid}).encode())  # running: stopped
