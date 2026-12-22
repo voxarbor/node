@@ -57,8 +57,8 @@ and update keeps it (docs/gateway.md "GPU nodes").
 
 Economy mode: `NODE_MODE=gentle` (one task at a time, half the CPU threads) leaves most of the machine to its owner.
 
-Automatic updates (since 0.13.0): the `updater` service updates the node from signed releases only, in an idle
-window, and rolls back on failure. `UPDATER_MODE=auto` (default) | `notify` | `off` in `.env` (docs/updater.md).
+Automatic updates (since 0.13.0): the `updater` service updates the node from signed releases only, letting running
+tasks finish first, and rolls back on failure. `UPDATER_MODE=auto` (default) | `notify` | `off` in `.env` (docs/updater.md).
 
 Size threads and CPU limits to the machine in `.env`. Models load on demand and unload after 2 minutes idle.
 

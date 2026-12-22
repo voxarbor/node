@@ -1,7 +1,8 @@
-"""Ukrainian TTS API (engines StyleTTS2-ukrainian and HolosTTS, CPU) + the web UI on a second port (see API.md).
-Models are loaded in a worker process on the first request and the process is stopped after IDLE_TTL seconds
-without requests, so the idle service holds only this API process. Long texts are split into sentence groups
-(speech.py) that are synthesized one by one: streamed (/v1/audio/speech/stream) or as jobs with history (jobs.py)."""
+"""Ukrainian TTS API (engines HolosTTS and, opt-in, StyleTTS2-ukrainian; CPU or GPU; FireRedTTS3 through a local
+ComfyUI) + the web UI on a second port (see API.md). Models are loaded in a worker process on the first request and the
+process is stopped after IDLE_TTL seconds without requests, so the idle service holds only this API process;
+FireRedTTS3 has a worker of its own (Lane). Long texts are split into sentence groups (speech.py) that are synthesized
+one by one: streamed (/v1/audio/speech/stream) or as jobs with history (jobs.py)."""
 
 import asyncio
 import glob

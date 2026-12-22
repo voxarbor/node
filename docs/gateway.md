@@ -332,8 +332,9 @@ simply stop appearing.
 ## FireRedTTS3 through a local ComfyUI (tts 0.12.0, VoxArbor Desktop)
 
 Model `fireredtts3` (FireRedTTS3 by FireRedTeam, Apache-2.0; weights `drbaph/FireRedTTS3-bf16`, variant
-`fireredtts3_base`) runs in a local ComfyUI with the custom nodes Saganaki22/FireRedTTS3-ComfyUI (MIT; built
-against v0.2.5, commit c7d8c7f). VoxArbor Desktop installs it as the plugin `comfyui-fireredtts3` (ComfyUI portable,
+`fireredtts3_base`) runs in a local ComfyUI with the custom nodes Saganaki22/FireRedTTS3-ComfyUI (MIT; the fork
+perfectmodelslab/FireRedTTS3-ComfyUI at commit 3c6c634a: v0.2.5 plus its pull request #4, without which the model
+spills into RAM on a 12 GB card and is several times slower). VoxArbor Desktop installs it as the plugin `comfyui-fireredtts3` (ComfyUI portable,
 the nodes, the weights under `ComfyUI/models/fireredtts3/drbaph_FireRedTTS3-bf16/`) and, while the plugin runs,
 starts node-tts with `FIRERED_COMFY_URL=http://127.0.0.1:<port>` and `fireredtts3` in `TTS_ENGINES`. Without
 `FIRERED_COMFY_URL` the engine does not exist (a Docker node is unchanged). `FIRERED_DEVICE_KIND` (default `cuda`)
@@ -361,11 +362,13 @@ is what `/capabilities` reports as its device.
   `stop_threshold` (0.05-0.95, 0.5), `seed` (0-2147483647, 42; 0 random) and `speed` (0.5-1.5, 1.0: time-stretch,
   times the request's `speed`: one ffmpeg `atempo` pass, the product kept within 0.5..2). With `target_duration` there is
   no second synthesis: the phrase is time-stretched again, the total tempo still within 0.5..2. The request's `pause_ms` applies between pieces as for every engine.
+- Memory: ComfyUI keeps the model while it runs. After `FIRERED_IDLE_UNLOAD_S` (300; 0 keeps it) seconds with no
+  FireRedTTS3 job node-tts tells it to unload (`POST /free`); Holos work does not restart that clock.
 - ComfyUI down or restarting for 20 s: 503; so is a prompt ComfyUI no longer knows (neither in its history nor its
   queue: it restarted), within seconds. A prompt ComfyUI rejects or that fails (e.g. out of VRAM): 500 with
   ComfyUI's message. `/tts/health` has `fireredtts3` {`available` (ComfyUI answers and has the FireRedTTS3 nodes),
   `device`, `revision`, `license`, `settings`}; node-info passes it on as `services.tts.fireredtts3` and the
-  `fireredtts3` entry of `models` (`vram_gb` 10). node-tts no longer drops custom voices of models other than
+  `fireredtts3` entry of `models` (`vram_gb` 11: what the model and its decoder hold while loaded). node-tts no longer drops custom voices of models other than
   `holos` at start, only those of the retired OmniVoice: fireredtts3 voices stay while its ComfyUI is off.
 
 ## Settings of STT and translation (since 0.17.2)

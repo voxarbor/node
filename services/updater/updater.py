@@ -1,8 +1,9 @@
 """node-updater (docs/updater.md): brings this node to the version the coordinator asks for, only from a signed
-GitHub release of voxarbor/node, only in an idle window, and rolls back if the node does not come up healthy.
+GitHub release of voxarbor/node: downloads while no viewer streams, drains the running work, and rolls back if the
+node does not come up healthy.
 
 Inputs (volume updater-ctl, written by the connector): desired.json {version, mode, now, paused, received_at} and
-busy.json {streams, at}. Output: status.json (node-info shows it in /capabilities.updater, the connector sends its
+busy.json {streams, viewers, at}. Output: status.json (node-info shows it in /capabilities.updater, the connector sends its
 state and seq in every ping). The coordinator can only name a version; files, digests and the signature come from
 GitHub and are verified here.
 """

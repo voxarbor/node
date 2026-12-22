@@ -56,7 +56,8 @@ change of the updater's public status, so the coordinator sends `caps_get` (or w
 changes. Capabilities also change by themselves (the connector sends `caps` on any change).
 `mode` (optional): the coordinator-side setting from «Мої вузли»; `now`: the «Оновити» button (needed in `notify`
 mode); `paused`: the owner paused the node on the site. The connector writes it as `desired.json`
-(`{..., "received_at"}`) and every 5 s `busy.json` `{"streams": <active streams>, "at"}`.
+(`{..., "received_at"}`) and every 5 s `busy.json` `{"streams": <active streams>, "viewers": <those of viewer work>, "at"}`
+(the updater looks at `viewers`).
 
 Effective mode = the stricter of `.env` `UPDATER_MODE` (auto | notify | off, default auto) and the coordinator's
 `mode` (off > notify > auto): the node owner can always switch updates off locally.
@@ -69,13 +70,14 @@ Effective mode = the stricter of `.env` `UPDATER_MODE` (auto | notify | off, def
 
 ## Safe window
 
-All of: `busy.json` fresh (< 30 s) with 0 streams for 2 minutes; TTS `/health` busy 0 and jobs 0; not `paused`.
+Downloads (images by digest) run only while the node has no viewer stream (`busy.json` `viewers` 0 and fresh, < 30 s;
+a stream starting cancels the pull, it resumes later), so they never compete with live work; with `NODE_MODE=gentle`
+only after 2 such minutes with TTS `/health` busy 0 and jobs 0. A node that is always busy would never get there: once
+an update has waited `UPDATER_BUSY_MAX_S` (3600 s), it is downloaded regardless of streams and the download is not
+cancelled (`paused` still stops it, and the hour starts again). The update itself does not wait for a quiet moment: it
+drains (below), which bounds the wait before `up -d` (~1 min of downtime).
+
 `paused` blocks everything, downloads included, and `now` does not override it (pause = «don't touch my PC»).
-Downloads (images by digest) run only while the node has no stream (a stream starting cancels the pull, it resumes
-later), so they never compete with live work; with `NODE_MODE=gentle` only inside the 2-minute idle window. A node
-that is always busy would never get there: once an update has waited `UPDATER_BUSY_MAX_S` (3600 s), it is downloaded
-regardless of streams and the download is not cancelled (`paused` still stops it, and the hour starts again). The
-draining below then bounds the wait before `up -d` (~1 min of downtime).
 
 Cheap local checks: only this container's own compose project; manifest images only `ghcr.io/voxarbor/node-*`,
 `ghcr.io/speaches-ai/speaches` and `caddy`, always `repo@sha256:…` matching the reference's repository.
@@ -83,11 +85,11 @@ Cheap local checks: only this container's own compose project; manifest images o
 ## Update run
 
 1. Verify manifest and files (above). Pull images by digest, tag them.
-2. Wait for the safe window.
+2. Drain (below).
 3. Back up the current `compose*.yaml`, `Caddyfile`, `prune.sh` and `VOXARBOR_NODE_TAG` to `.updater/prev/`.
 4. Write the new files, set `VOXARBOR_NODE_TAG=<tag>` in `.env` (only that line changes).
 5. `init-opus` only if the manifest's `opus_models_tag` differs from the volume's `.models-version`.
-6. `docker compose up -d --pull never --remove-orphans`, for all services except `updater`.
+6. `docker compose up -d --pull never`, for all services except `updater`.
 7. Health check, up to `UPDATER_HEALTH_MIN` (default 10) minutes: all services in `/capabilities` healthy and the
    connector connected (when `COORDINATOR_URL` is set).
 8. Success: `./prune.sh`, then the updater replaces itself (step below). Failure: restore `.updater/prev/`,
@@ -132,7 +134,7 @@ write `OPUS_MODELS_TAG` into `.env`.
 ## Reported in /capabilities (node-info reads `status.json`, read-only)
 
 ```json
-"updater": {"version": "0.1.0", "mode": "auto", "state": "idle|downloading|waiting_window|updating|checking|rolled_back|error",
+"updater": {"version": "0.1.0", "mode": "auto", "state": "idle|available|paused|off|downloading|waiting_window|draining|updating|checking|rolled_back|error",
             "desired": "v0.13.0", "available": "v0.13.0",
             "last_update": {"from": "v0.12.3", "to": "v0.13.0", "ok": true, "at": "2026-…Z", "error": null},
             "warnings": []}

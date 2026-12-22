@@ -1,4 +1,4 @@
-# HolosTTS (ONNX) + accentuk stress/verbalizer; layered on top of requirements.txt
+# HolosTTS + accentuk stress/verbalizer; layered on top of requirements.txt
 ctranslate2==4.9.2
 accentuk==0.3.3
 spacy==3.8.18

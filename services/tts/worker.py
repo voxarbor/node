@@ -1,6 +1,7 @@
 """Runs in a child process: torch and the models live only here, so stopping the process returns all memory.
 Text pipeline follows the HF Spaces patriotyk/styletts2-ukrainian and patriotyk/HolosTTS (app.py): sentence split,
-stress marks, IPA (ipa_uk), then the acoustic model. Engines: "styletts2" (multi/single) and "holos" (ONNX)."""
+stress marks, IPA (ipa_uk), then the acoustic model. Engines: "styletts2" (multi/single) and "holos" (PyTorch).
+The fireredtts3 worker (init_firered) only verbalizes and talks to a local ComfyUI: no torch, no stress marks."""
 
 import glob
 import json

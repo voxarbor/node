@@ -223,7 +223,7 @@ STT_SETTINGS = {"type": "object", "additionalProperties": False, "properties": {
     "hotwords": {"type": "string", "maxLength": 500,
                  "description": "words to prefer (names, game terms), space-separated"}}}
 # VRAM a model needs on a GPU, rough estimates (0 on CPU); not limits
-VRAM_GB = {"fireredtts3": 10.0, "holos": 1.5, "styletts2": 1.5, "whisper": 2.0, "pyannote-community-1": 1.0}
+VRAM_GB = {"fireredtts3": 11.0, "holos": 1.5, "styletts2": 1.5, "whisper": 2.0, "pyannote-community-1": 1.0}
 
 
 def _whisper_id(model: str) -> str:
