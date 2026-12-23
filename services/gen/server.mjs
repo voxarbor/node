@@ -117,7 +117,7 @@ function gpuUtil() {
 
 // someone else loads the machine (the owner at the PC): sampled only while gen itself is idle
 async function sampleLoad() {
-  if (running) return;
+  if (running) { load.busySince = null; return; }  // its own load, still in the average after it ends, is not a stranger's
   const cpu = os.loadavg()[0] / HOST_CORES;
   const gpu = DEVICE === "cuda" ? await gpuUtil() : null;
   const heavy = cpu > 0.7 || (gpu !== null && gpu > 40);
