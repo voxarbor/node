@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientPayloadError, ClientSession, ClientTimeout, WSMsgType, web
 
 GW, CO = 18080, 18090
 events: dict = {"enroll": [], "hello": None, "auth": [], "frames": []}
@@ -172,6 +172,32 @@ async def a_frame_that_is_no_object_is_ignored(co):
     print("a frame that is no JSON object is ignored ok")
 
 
+async def media_cut(r):  # the coordinator: 1 MB promised, the connection ends after 10 bytes
+    resp = web.StreamResponse(headers={"Content-Length": str(1 << 20)})
+    await resp.prepare(r)
+    await resp.write(b"0123456789")
+    await asyncio.sleep(0.2)
+    r.transport.close()
+    return resp
+
+
+async def a_media_file_cut_midway_ends_the_transfer():
+    async with ClientSession() as http:
+        url = f"http://127.0.0.1:8000/media/{'0' * 64}"
+        async with http.get(url, headers={"Authorization": "Bearer local"}, timeout=ClientTimeout(total=10)) as r:
+            assert r.status == 200, r.status
+            got = bytearray()
+            try:
+                async for chunk in r.content.iter_any():
+                    got.extend(chunk)
+            except ClientPayloadError:
+                pass  # cut short: what the caller has to see (not a hang, not a second answer inside the file)
+            else:
+                raise AssertionError(f"the cut file looked complete: {bytes(got[:200])}")
+            assert got == b"0123456789"[:len(got)], got[:200]
+    print("a media file cut midway ends the transfer at once ok")
+
+
 async def main():
     gw = web.Application()
     gw.router.add_get("/capabilities", gw_caps)
@@ -190,6 +216,7 @@ async def main():
     ca = web.Application()
     ca.router.add_post("/v1/nodes/enroll", co.enroll)
     ca.router.add_get("/v1/nodes/connect", co.connect)
+    ca.router.add_get("/v1/nodes/media/{sha}", media_cut)
     for app, port in ((gw, GW), (ca, CO)):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
@@ -221,6 +248,7 @@ async def main():
         assert res["end"]["type"] == "res_end"
         print("inline request ok (local auth replaced the coordinator's, header allowlists)")
         await a_frame_that_is_no_object_is_ignored(co)
+        await a_media_file_cut_midway_ends_the_transfer()
 
         blob = os.urandom(5 * 1024 * 1024 + 123)
         await co.req(2, "POST", "/diarize/v1/upload", stream=blob)

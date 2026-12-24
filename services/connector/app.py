@@ -712,6 +712,7 @@ async def media(request: web.Request) -> web.StreamResponse:
     if request.headers.get("Range"):
         headers["Range"] = request.headers["Range"]
     http = request.app["http"]
+    resp = None
     try:
         async with http.get(f"{COORDINATOR_URL}/v1/nodes/media/{sha}", headers=headers, ssl=ssl_context(),
                             timeout=aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=300)) as r:
@@ -725,6 +726,11 @@ async def media(request: web.Request) -> web.StreamResponse:
             await resp.write_eof()
             return resp
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
+        if resp is not None and resp.prepared:  # the headers are out: a second response would land in the file
+            log.warning("media %s: %s mid-file, the transfer is cut", sha[:12], type(exc).__name__)
+            if request.transport:
+                request.transport.close()  # the caller sees it at once
+            return resp
         return web.json_response({"detail": f"coordinator: {type(exc).__name__}"}, status=502)
 
 
