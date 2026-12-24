@@ -53,12 +53,14 @@ async def _reaper() -> None:
 @app.on_event("startup")
 async def _start() -> None:
     asyncio.create_task(_reaper())
-    # 0.13.1 kept an EuroLLM GGUF (5.6 GB) in this volume; LLM translation was removed in 0.13.2 (owner): free it
-    import shutil
-    shutil.rmtree("/cache/llm", ignore_errors=True)
-    # NLLB-200 (CC-BY-NC) was removed in 0.18.17 (owner): its weights (~600 MB-1.2 GB) leave the cache too
-    for d in ("models--JustFrederik--nllb-200-distilled-600M-ct2-int8",):
-        shutil.rmtree(os.path.join("/cache", "hub", d), ignore_errors=True)
+    # only in a node's container volume: without Docker (Windows) "/cache" is a folder of the drive's root, not ours
+    if worker.OPUS_DIR.startswith("/cache/"):
+        # 0.13.1 kept an EuroLLM GGUF (5.6 GB) in this volume; LLM translation was removed in 0.13.2 (owner): free it
+        import shutil
+        shutil.rmtree("/cache/llm", ignore_errors=True)
+        # NLLB-200 (CC-BY-NC) was removed in 0.18.17 (owner): its weights (~600 MB-1.2 GB) leave the cache too
+        for d in ("models--JustFrederik--nllb-200-distilled-600M-ct2-int8",):
+            shutil.rmtree(os.path.join("/cache", "hub", d), ignore_errors=True)
 
 
 def _opus_version() -> str | None:
