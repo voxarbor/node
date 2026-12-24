@@ -390,4 +390,59 @@ upd.write_json(os.path.join(n.cache, "prev", "tag.json"), {"tag": "v1.0.0"})
 assert n.recover_interrupted() is False
 assert n.p.tag() == "v3.0.0" and not n.ups and not os.path.exists(n.pending), (n.p.tag(), n.ups)
 print("L9 a version installed by hand is not rolled back by a leftover of an older update ok")
+
+# ---------- 24.12 L2: the compose files are those of the node now, not of the day the updater's container was made ----------
+def names(n):
+    n.p.reload_files()
+    return [os.path.relpath(f, n.p.wd) for f in n.p.files]
+
+
+def put(n, *files, env=""):
+    for f in files:
+        open(os.path.join(n.p.wd, f), "w").write("services: {}\n")
+    open(n.p.env_file, "w").write("VOXARBOR_NODE_TAG=v1.0.0\n" + env)
+
+
+# gpu_file_from_env_wins (quotes, ./, an inline comment and another separator as compose reads them)
+n = node()
+for line in ("COMPOSE_FILE=compose.yaml:compose.gpu.yaml", "COMPOSE_FILE='./compose.yaml:compose.gpu.yaml'  # GPU",
+             'COMPOSE_PATH_SEPARATOR=";"\nCOMPOSE_FILE="compose.yaml;compose.gpu.yaml"',
+             f"COMPOSE_FILE={n.p.wd}/compose.yaml:{n.p.wd}/compose.gpu.yaml"):
+    n.p.files = n.p.label_files
+    put(n, "compose.gpu.yaml", "compose.override.yaml", env=line + "\n")
+    assert names(n) == ["compose.yaml", "compose.gpu.yaml"], (line, n.p.files)
+# explicit_files_without_COMPOSE_FILE_are_kept, one outside the node folder too
+other = os.path.join(tempfile.mkdtemp(), "mine.yaml")
+open(other, "w").write("services: {}\n")
+n = node()
+n.p.label_files = [os.path.join(n.p.wd, f) for f in ("compose.yaml", "compose.gpu.yaml")] + [other]
+put(n, "compose.gpu.yaml", "compose.override.yaml")
+n.p.reload_files()
+assert n.p.files == n.p.label_files, n.p.files
+# a_deleted_override_is_dropped_and_a_new_one_picked_up
+n = node()
+n.p.label_files = [os.path.join(n.p.wd, f) for f in ("compose.yaml", "compose.override.yaml")]
+assert names(n) == ["compose.yaml"]
+put(n, "compose.override.yaml")
+assert names(n) == ["compose.yaml", "compose.override.yaml"]
+n.p.label_files = n.p.label_files[:1]
+assert names(n) == ["compose.yaml", "compose.override.yaml"]
+# the base file is never dropped: compose with only the rest would recreate the node without its volumes
+n.p.label_files = [os.path.join(n.p.wd, f) for f in ("compose.yaml", "compose.override.yaml")]
+os.remove(os.path.join(n.p.wd, "compose.yaml"))
+try:
+    raise AssertionError(names(n))
+except RuntimeError as e:
+    assert "compose.yaml is not visible" in str(e)
+# a_missing_COMPOSE_FILE_entry_is_an_error_not_an_exit; mended, the node goes on, and the new file's images are pulled
+wish = {"version": "v2.0.0"}
+n = node()
+put(n, env="COMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+assert loop(n, 1) == [60, 15] and n.st.d["state"] == "error" and "compose.gpu.yaml" in n.st.d["error"], n.st.d
+put(n, "compose.gpu.yaml", env="COMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+pulled = []
+n.pull = lambda tag, man, may_run: pulled.append([os.path.basename(f) for f in n.p.files]) or True
+loop(n, 1)
+assert pulled == [["compose.yaml", "compose.gpu.yaml"]] and n.st.d["state"] == "draining", (pulled, n.st.d)
+print("L2 compose files: .env first, else the label's that still exist; a missing one is an error, not an exit ok")
 print("UPDATER RELEASE OK")

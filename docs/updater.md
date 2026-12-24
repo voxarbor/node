@@ -103,7 +103,10 @@ updater` and exits.
 
 How the updater runs compose like the owner does: it reads its own container labels
 (`com.docker.compose.project`, `…project.working_dir`, `…project.config_files`, `…project.environment_file`) through
-the socket and reuses them. The node folder is mounted at the same absolute path inside the updater, so relative
+the socket and reuses them. The compose files are looked up again on every turn (15 s): `COMPOSE_FILE` in `.env` is taken
+as it is; without it, the label's files, minus those deleted from the node folder since, plus a `compose.override.yaml`
+that appeared next to a lone `compose.yaml`. A listed file that is not there is reported as `error` and nothing is updated
+until it is fixed. The node folder is mounted at the same absolute path inside the updater, so relative
 paths (`./Caddyfile`) resolve the same way. Works on Linux, WSL and Docker Desktop.
 
 The updater also removes `NODE_JOIN_CODE` from `.env` once the connector is enrolled and connected.
@@ -158,7 +161,7 @@ files on the node: old `update.sh` keeps working). From then on nodes update the
 
 ## Custom layouts
 
-The updater reuses the compose labels of its own container. Every file there (compose files, env file) must be
+The updater reuses the compose labels of its own container (`COMPOSE_FILE` in `.env` goes first). Every file there (compose files, env file) must be
 visible inside it: the node folder is mounted (`.:/node`); files elsewhere (an override, an env file in another
 folder) need an extra bind mount at the same path in the override file, or `UPDATER_MODE=off`.
 

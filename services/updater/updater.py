@@ -108,7 +108,8 @@ class Project:
         lb = me["Config"]["Labels"]
         self.name = lb["com.docker.compose.project"]
         self.wd = lb["com.docker.compose.project.working_dir"]
-        self.files = lb["com.docker.compose.project.config_files"].split(",")
+        self.label_files = lb["com.docker.compose.project.config_files"].split(",")
+        self.files = self.label_files  # reload_files keeps it current
         self.env_file = (lb.get("com.docker.compose.project.environment_file") or "").split(",")[0] \
             or os.path.join(self.wd, ".env")
         for m in me.get("Mounts", []):
@@ -116,9 +117,29 @@ class Project:
             if m.get("Type") == "bind" and src and dst and src != dst and not os.path.exists(src):
                 os.makedirs(os.path.dirname(src), exist_ok=True)
                 os.symlink(dst, src)
-        for p in [self.wd, self.env_file, *self.files]:
+
+    def reload_files(self):
+        """self.files as the owner's own `docker compose` would take them now, not as they were when this container
+        was made: COMPOSE_FILE of .env; else the label's files without those gone from the node folder since (the first,
+        the base, always stays), with a compose.override.yaml put next to a lone compose.yaml"""
+        if not os.path.exists(self.env_file):
+            raise RuntimeError(f"{self.env_file} is not visible to the updater: mount it (docs/updater.md) or set UPDATER_MODE=off")
+        listed = (self.env_get("COMPOSE_FILE") or "").strip("\"'")
+        if listed:
+            sep = (self.env_get("COMPOSE_PATH_SEPARATOR") or "").strip("\"'") or ":"
+            files = [os.path.normpath(os.path.join(self.wd, f)) for f in listed.split(sep) if f]
+        else:
+            files = self.label_files[:1] + [f for f in self.label_files[1:]
+                                            if os.path.dirname(f) != self.wd or os.path.exists(f)]
+            override = os.path.join(self.wd, "compose.override.yaml")
+            if files == [os.path.join(self.wd, "compose.yaml")] and os.path.exists(override):
+                files.append(override)
+        for p in files:
             if not os.path.exists(p):
                 raise RuntimeError(f"{p} is not visible to the updater: mount it (docs/updater.md) or set UPDATER_MODE=off")
+        if files != self.files:
+            log("compose files:", ", ".join(files))
+        self.files = files
 
     def compose(self, files=None, extra_env=None):
         cmd = ["docker", "compose", "-p", self.name, "--project-directory", self.wd, "--env-file", self.env_file]
@@ -850,6 +871,10 @@ class Updater:
         errors, gw_check, gw_watch = 0, 0.0, 0.0
         while True:
             try:
+                before = self.p.files
+                self.p.reload_files()
+                if self.p.files != before:
+                    self.pulled.clear()  # another file may bring other images (a GPU added): apply() does not pull
                 self.recover_interrupted()
                 self.step()
                 self.join_code_cleanup()
