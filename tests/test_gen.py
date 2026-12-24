@@ -114,6 +114,10 @@ def _call(method, path, body=None):
         return exc.code, exc.read()
 
 
+def health():
+    return json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5))
+
+
 def job(jid, **settings):
     return {"id": jid, "model": "remotion", "kind": "render", "settings": {"composition": "Fixture", **settings},
             "inputs": [{"role": "bundle", "sha256": SHA, "mime": "application/gzip", "bytes": len(raw)}]}
@@ -591,6 +595,28 @@ try:
         os.remove(os.path.join(media, bsha))
     print("large bundles ok (3 x 320 MB)")
 
+    # a job's file where the bundle has a folder, or inside one of its files: its own code and words, nothing lost quietly
+    for n, path in enumerate(("public", "public/tone.wav/x.txt")):
+        j = with_files(f"r-cl-{n}", {path: given(b"#fff")})
+        assert j["status"] == "error" and j["error_code"] == "input_clash" and path in j["error"], j
+        assert ("folder" if path == "public" else "file at public/tone.wav") in j["error"], j
+    print("a file where the bundle has a folder or a file ok")
+
+    # a part canceled right after it was given does not go on: the slot is free at once, though the media server is slow
+    sh("docker", "exec", "-d", "gentest-media", "python", "-c",
+       "import http.server as s, time\nclass H(s.BaseHTTPRequestHandler):\n def do_GET(self): time.sleep(60)\n"
+       "s.ThreadingHTTPServer(('', 8001), H).serve_forever()")
+    start_gen("-e", "GEN_MEDIA_URL=http://gentest-media:8001")
+    for k in range(40):
+        assert call("POST", "/v1/jobs", job(f"r-x-{k}"))[0] == 202
+        time.sleep(k % 10 * 0.0005)  # 0-5 ms into its start
+        assert call("DELETE", f"/v1/jobs/r-x-{k}")[0] == 200
+        end = time.time() + 2
+        while health()["running"]:
+            assert time.time() < end, f"the canceled part r-x-{k} goes on"
+            time.sleep(0.05)
+    print("a part canceled as it starts ok")
+
     # GEN_PAUSE=1: paused in health, the cache survives a restart
     h = start_gen("-e", "GEN_PAUSE=1")
     assert h["paused"] and h["busy"] and h["bundles"] == [], h  # a new container without the cache volume
@@ -656,9 +682,6 @@ try:
 
     def available(gb):
         put("meminfo", f"MemTotal: 65000000 kB\nMemAvailable: {int(gb * 1e9 / 1024)} kB\n")
-
-    def health():
-        return json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5))
 
     def until(jid, *statuses, timeout=120):
         end = time.time() + timeout

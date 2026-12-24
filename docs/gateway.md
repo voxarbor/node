@@ -406,7 +406,8 @@ Model `remotion` (kind `render`) renders one part of a Remotion composition per 
   every part a separate encode starting with a key frame, x264 preset medium); audio `audio/wav` (48 kHz) of
   `frames` or of the whole composition; info `[{frames_total, fps, width, height, seconds}]` without rendering.
   Errors: `frames_out_of_range` (with `frames_total`), `no_composition`, `unsupported_remotion_version`,
-  `input_unavailable`, `input_corrupt`, `disk_full`, `render_failed`, `low_memory` (status `canceled`: below).
+  `input_unavailable`, `input_corrupt`, `input_clash` (a job's file where the bundle has a folder, or inside one of its
+  files: every node would answer the same), `disk_full`, `render_failed`, `low_memory` (status `canceled`: below).
 - Memory (0.18.27): a part takes as many threads as the free memory holds (the host's available memory less
   `GEN_MIN_FREE_RAM_GB`, 4; under `GEN_MEM` also 9/10 of what the limit leaves), counted as 1 GB and 0.3 GB a
   thread, and 2.5 GB more where the bundle or the job's files hold a video (mp4, m4v, mov, webm, mkv; measured

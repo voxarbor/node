@@ -269,6 +269,7 @@ const canceled = () => Object.assign(new Error("canceled"), { code: "canceled" }
 // downloads run in curl, a separate process: whatever happens to a transfer cannot take gen down (undici's fetch
 // asserted on large bodies, fi · vot · gpu: 600 MB). One try here; before: the job's bytes of its earlier inputs.
 function curl(url, dest, hdr, job, before) {
+  if (job.status === "canceled") return Promise.reject(canceled());  // canceled before there was a process to kill
   return new Promise((resolve, reject) => {
     const p = spawn("curl", ["-fsS", "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "120",
                              "-H", `@${hdr}`, "-o", dest, url], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
@@ -355,7 +356,18 @@ async function place(src, dest) {
 // the serve folder of a part that has files of its own, so that no other job ever sees them. The job's files go in
 // first: they win over the bundle's, and nothing is ever written through a link into the cache.
 async function serveDir(job, root, dir) {
-  for (const f of job.apart) await place(path.join(FILES, f.sha256), path.join(dir, ...f.path.split("/")));
+  for (const f of job.apart) {
+    // a folder of the bundle where a file is sent, or a file where a folder is needed: one of the two would be lost
+    const names = f.path.split("/");
+    for (let n = 1; n <= names.length; n++) {
+      const at = await fsp.stat(path.join(root, ...names.slice(0, n))).catch(() => null);
+      if (!at) break;
+      if (at.isDirectory() === (n === names.length)) throw Object.assign(new Error(
+        `file ${f.path}: the bundle has a ${n === names.length ? "folder" : "file"} at ${names.slice(0, n).join("/")}`),
+        { code: "input_clash" });
+    }
+    await place(path.join(FILES, f.sha256), path.join(dir, ...f.path.split("/")));
+  }
   for (const e of await fsp.readdir(root, { recursive: true, withFileTypes: true })) {
     if (!e.isFile()) continue;
     const src = path.join(e.parentPath ?? e.path, e.name);
@@ -377,6 +389,7 @@ async function ensureBundle(job) {
   await evict(need, shas(job));
   if ((await diskFreeGB(BUNDLES)) - need / 1e9 < MIN_FREE_GB) throw Object.assign(new Error(
     `less than ${MIN_FREE_GB} GB would stay free on the disk`), { code: "disk_full" });
+  if (job.status === "canceled") throw canceled();  // canceled while room was made: not to be overwritten
   job.status = "fetching";
   const tmp = path.join(BUNDLES, `.${sha256}.${process.pid}.part`);
   await download(`${MEDIA_URL}/${sha256}`, tmp, sha256, job, "bundle");
