@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+scratch = tempfile.TemporaryDirectory()        # every folder below goes with it
+tempfile.tempdir = scratch.name
 UPD = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "services", "updater",
                                                           "updater.py")
 spec = importlib.util.spec_from_file_location("updater", UPD)
