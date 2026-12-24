@@ -749,7 +749,7 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
 @app.delete("/v1/voices/custom/{voice_id}", dependencies=[Depends(auth)])
 async def voices_custom_delete(voice_id: str) -> dict:
     path = os.path.join(worker.CUSTOM_DIR, f"{voice_id}.json")
-    if "/" in voice_id or not os.path.isfile(path):
+    if not re.fullmatch(VOICE_ID, voice_id) or not os.path.isfile(path):  # "..\\x" is a path on Windows
         raise HTTPException(404, "no such custom voice")
     rec = worker.custom_voices().get(voice_id) or {}
     if rec.get("model") == "fireredtts3":

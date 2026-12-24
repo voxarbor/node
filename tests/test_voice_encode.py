@@ -1,9 +1,11 @@
 """POST /v1/voices/encode on a stranger's file (audit 2026-12-24): ffmpeg opens nothing but that file, names no local
-folder in its error and does not outlive the request. No models (the encoder is faked). Needs fastapi, httpx, numpy, soundfile and ffmpeg (with its DASH demuxer); in the image:
+folder in its error and does not outlive the request; DELETE of a custom voice takes only the ids PUT takes. No models
+(the encoder is faked). Needs fastapi, httpx, numpy, soundfile and ffmpeg (with its DASH demuxer); in the image:
   docker run --rm -e API_KEY=x -v $PWD/services/tts:/app:ro -v $PWD/tests/test_voice_encode.py:/t.py:ro \
     ghcr.io/voxarbor/node-tts:<tag> python /t.py
 or with a venv: python tests/test_voice_encode.py (finds services/tts next to tests/)."""
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -100,8 +102,20 @@ def encode_kills_a_decoder_that_does_not_end():
         os.environ["PATH"], app.DECODE_S = path, limit
 
 
+def delete_refuses_an_id_put_would_refuse():
+    os.makedirs(app.worker.CUSTOM_DIR, exist_ok=True)
+    for name in ("Other File", "v1"):
+        with open(os.path.join(app.worker.CUSTOM_DIR, f"{name}.json"), "w") as f:
+            json.dump({"id": name}, f)
+    r = api.delete("/v1/voices/custom/Other File", headers=H)
+    assert r.status_code == 404, (r.status_code, r.text)
+    assert os.path.isfile(os.path.join(app.worker.CUSTOM_DIR, "Other File.json"))
+    assert api.delete("/v1/voices/custom/v1", headers=H).status_code == 200
+
+
 for test in (encode_refuses_a_manifest_that_names_a_neighbouring_file, encode_reads_ordinary_recordings,
-             encode_error_has_no_local_path, encode_kills_a_decoder_that_does_not_end):
+             encode_error_has_no_local_path, encode_kills_a_decoder_that_does_not_end,
+             delete_refuses_an_id_put_would_refuse):
     test()
     print(test.__name__, "ok")
 print("VOICE ENCODE OK")
