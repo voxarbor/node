@@ -31,6 +31,9 @@ bearer = HTTPBearer(auto_error=False)
 _pool: ProcessPoolExecutor | None = None
 _last_used = 0.0
 _busy = 0  # jobs submitted and not finished
+_calls: list = []  # futures of the worker, oldest first
+_first, _ticks = None, 0  # the oldest unfinished one, for how many looks of the reaper (a clock counts a PC's sleep)
+HANG_S = 1800  # as long as the gateway waits for an answer (response_header_timeout): nobody can get this one any more
 _lock = asyncio.Lock()
 QUEUE_MAX = int(os.environ.get("QUEUE_MAX", "8"))
 # Sentence split for free text: after .!?… (plus closing quotes/brackets) followed by space; newlines kept apart.
@@ -42,15 +45,41 @@ def auth(cred: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
         raise HTTPException(401, "invalid api key")
 
 
+def _kill(pool) -> None:
+    for p in list((pool._processes or {}).values()):
+        p.kill()
+
+
+async def _shutdown(pool) -> None:
+    """Stops an idle worker, off the event loop: the API stays responsive meanwhile. One still on a call whose client
+    left gets a minute more: a hung one would hold the reaper for ever."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(pool.shutdown), 60)
+    except asyncio.TimeoutError:
+        _kill(pool)
+
+
+def _end_hung() -> None:
+    """Every 30 s. The worker runs one call at a time, so the oldest unfinished one is running (the one behind it says
+    so too). Not ended because its client left: a slow computer may still be loading the model for the next call."""
+    global _first, _ticks
+    _calls[:] = [f for f in _calls if not f.done()]
+    first = _calls[0] if _calls else None
+    _first, _ticks = first, _ticks + 1 if first is _first else 0
+    if first and _pool and _ticks * 30 > HANG_S:
+        _kill(_pool)  # its calls get 503, the next one a new worker
+
+
 async def _reaper() -> None:
     global _pool
     while True:
         await asyncio.sleep(30)
+        _end_hung()
         async with _lock:
             if not _pool or _busy or time.monotonic() - _last_used <= IDLE_TTL:
                 continue
             pool, _pool = _pool, None
-        await asyncio.to_thread(pool.shutdown)  # off the event loop: the API stays responsive meanwhile
+        await _shutdown(pool)
 
 
 @app.on_event("startup")
@@ -176,6 +205,7 @@ async def _run(fn, *args, request: Request | None = None):
                 if not again:
                     raise error from None
         _busy += 1
+        _calls.append(future)
     try:
         waiter = asyncio.wrap_future(future)
         while request is not None:
@@ -184,6 +214,7 @@ async def _run(fn, *args, request: Request | None = None):
                 break
             if await request.is_disconnected():
                 future.cancel()  # no effect once the worker has started it
+                waiter.add_done_callback(lambda f: f.cancelled() or f.exception())  # nobody waits for how it ends
                 raise HTTPException(499, "client disconnected")
         return await waiter
     except BrokenProcessPool:

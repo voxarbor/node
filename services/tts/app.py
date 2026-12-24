@@ -54,13 +54,17 @@ class Lane:
     """One worker process (one job at a time) with its own queue and idle clock. FireRedTTS3 has its own: it mostly
     waits for ComfyUI, so a long phrase there never blocks or 429s Holos, and Holos never keeps its model loaded."""
 
-    def __init__(self, init):
+    def __init__(self, init, hang_s=None):
         self.init, self.pool, self.busy, self.last_used = init, None, 0, 0.0  # busy: submitted and not finished
+        self.hang_s = hang_s  # a call that runs longer hangs (None: its calls have limits of their own)
+        # futures, oldest first; the oldest unfinished one, for how many looks of the reaper (a clock counts a PC's sleep)
+        self.calls, self.first, self.ticks = [], None, 0
         self.lock = asyncio.Lock()
         self.warming: asyncio.Task | None = None
 
 
-MODELS, FIRERED = Lane(worker.init), Lane(worker.init_firered)
+# 1800 s: as long as the gateway waits for an answer (response_header_timeout): nobody can get this one any more
+MODELS, FIRERED = Lane(worker.init, 1800), Lane(worker.init_firered)
 LANES = (MODELS, FIRERED)
 
 
@@ -147,6 +151,31 @@ def fetch_stanza(now: float) -> None:
                                    cwd=os.path.dirname(os.path.abspath(__file__)))
 
 
+def _kill(pool) -> None:
+    for p in list((pool._processes or {}).values()):
+        p.kill()
+
+
+async def _shutdown(pool) -> None:
+    """Stops an idle worker, off the event loop: the API stays responsive meanwhile. One still on a call whose client
+    left gets a minute more: a hung one would hold the reaper for ever."""
+    try:
+        await asyncio.wait_for(asyncio.to_thread(pool.shutdown), 60)
+    except asyncio.TimeoutError:
+        _kill(pool)
+
+
+def _end_hung(ln: Lane) -> None:
+    """Every 30 s. The worker runs one call at a time, so the oldest unfinished one is running (the one behind it says
+    so too). Not ended because its client left: a slow computer may still be loading the model for the next call."""
+    ln.calls = [f for f in ln.calls if not f.done()]
+    first = ln.calls[0] if ln.calls else None
+    ln.first, ln.ticks = first, ln.ticks + 1 if first is ln.first else 0
+    if first and ln.pool and ln.hang_s and ln.ticks * 30 > ln.hang_s:
+        log.error("a call has run for %d s: its worker is replaced", ln.ticks * 30)
+        _kill(ln.pool)  # its calls get 503, the next one a new worker
+
+
 async def _reaper() -> None:
     while True:
         await asyncio.sleep(30)
@@ -158,11 +187,12 @@ async def _reaper() -> None:
         await comfy_forget()
         drop_stale_cancels(time.time())
         for ln in LANES:
+            _end_hung(ln)
             async with ln.lock:
                 if not ln.pool or ln.busy or time.monotonic() - ln.last_used <= IDLE_TTL:
                     continue
                 pool, ln.pool = ln.pool, None
-            await asyncio.to_thread(pool.shutdown)  # off the event loop: the API stays responsive meanwhile
+            await _shutdown(pool)
 
 
 def _died(on: Lane, pool) -> HTTPException:
@@ -193,6 +223,7 @@ async def run(fn, *args, request: Request | None = None, on: Lane = MODELS):
                 if not again:
                     raise error from None
         on.busy += 1
+        on.calls.append(future)
         if on is FIRERED:
             _comfy_holds = True
     try:
