@@ -12,7 +12,7 @@ rebuilt; "Run workflow" rebuilds all). Tags: the service version (`services/<nam
 |---|---|
 | `ghcr.io/voxarbor/node-tts` | TTS API (UI off on nodes); HolosTTS + StyleTTS2 + accentuk **light** weights are inside (~7 GB) |
 | `ghcr.io/voxarbor/node-tts-cuda` | the same TTS built with CUDA 13.2 PyTorch 2.15 (incl. RTX 50xx; NVIDIA driver 580+), for `compose.gpu.yaml` |
-| `ghcr.io/voxarbor/node-translate` | translate + punctuation; models download on first use into a volume |
+| `ghcr.io/voxarbor/node-translate` | translate + punctuation; the punctuation model (1.1 GB) downloads into the volume at the first use, which gets 503 until it is there |
 | `ghcr.io/voxarbor/node-diarize` | diarization; its two small ONNX models (~35 MB) are inside |
 | `ghcr.io/voxarbor/node-fetch` | optional YouTube fetch: yt-dlp + deno (JS challenges), no models (~400 MB) |
 | `ghcr.io/voxarbor/node-node-info` | `/capabilities` + the one-shot Whisper download |

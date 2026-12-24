@@ -9,6 +9,8 @@ import multiprocessing
 import os
 import re
 import secrets
+import subprocess
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -17,6 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, model_validator
 
+import punct
 import worker
 
 API_KEY = os.environ["API_KEY"]
@@ -100,8 +103,7 @@ async def health() -> dict:
     return {"status": "ok", "settings": worker.SETTINGS, "fallback_model": None,  # NLLB-200 removed in 0.18.17; the key stays (contract)
             "loaded": _pool is not None, "idle_ttl": IDLE_TTL,
             "busy": _busy, "queue_max": QUEUE_MAX, "engine": "opus", "perf": PERF.summary(),
-            "punctuation_model": "1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase",
-            "punctuation_revision": "d1769a597ce8dfaa070d436bc67d4ee761f58884",  # = punct.REVISION (not imported here)
+            "punctuation_model": punct.REPO, "punctuation_revision": punct.REVISION,
             "opus_models_version": _opus_version(),
             "opus_pairs": sorted(d for d in (os.listdir(worker.OPUS_DIR) if os.path.isdir(worker.OPUS_DIR) else [])
                                  if os.path.isfile(os.path.join(worker.OPUS_DIR, d, "model.bin")))}
@@ -191,6 +193,23 @@ async def _run(fn, *args, request: Request | None = None):
         _last_used = time.monotonic()
 
 
+_fetch: subprocess.Popen | None = None  # downloads the punctuation model
+_fetch_at = 0.0
+
+
+async def _punctuate(text: str | None, segments: list[str] | None, request: Request) -> list[str]:
+    """worker.punctuate. While its model is not here: 503 at once, and a process of its own downloads it (1.1 GB
+    inside a request held every translation; text without punctuation would be translated and voiced worse)."""
+    global _fetch, _fetch_at
+    if not await asyncio.to_thread(punct.ready):
+        if _fetch is None or (_fetch.poll() is not None and time.monotonic() - _fetch_at > 60):
+            _fetch = subprocess.Popen([sys.executable, "-c", "import punct; punct.fetch()"],
+                                      cwd=os.path.dirname(os.path.abspath(__file__)))
+            _fetch_at = time.monotonic()
+        raise HTTPException(503, "the punctuation model is being downloaded, retry later")
+    return await _run(worker.punctuate, text, segments, request=request)
+
+
 def _split(text: str) -> list[tuple[str, str]]:
     """Free text -> [(sentence, separator after it)], so the translation keeps paragraphs and line breaks."""
     parts = []
@@ -222,7 +241,7 @@ async def punctuate(req: PunctuateRequest, request: Request) -> dict:
     text -> {text, sentences}; segments (caption lines) -> {segments}: the same lines, punctuated with the context
     of their neighbours, word counts kept so timings stay aligned. 47 languages (uk, ru, en, pl, de, ...)."""
     started = time.monotonic()
-    out = await _run(worker.punctuate, req.text, req.segments, request=request)
+    out = await _punctuate(req.text, req.segments, request)
     body = {"segments": out} if req.segments is not None else {"text": " ".join(out), "sentences": out}
     return {**body, "elapsed_ms": round((time.monotonic() - started) * 1000)}
 
@@ -234,9 +253,9 @@ async def translate(req: TranslateRequest, request: Request) -> dict:
     started = time.monotonic()
     if req.punctuate:
         if req.segments is not None:
-            req.segments = await _run(worker.punctuate, None, req.segments, request=request)
+            req.segments = await _punctuate(None, req.segments, request)
         else:
-            req.text = " ".join(await _run(worker.punctuate, req.text, None, request=request))
+            req.text = " ".join(await _punctuate(req.text, None, request))
     if req.segments is not None:
         units = [(s.strip(), "") for s in req.segments]
     else:

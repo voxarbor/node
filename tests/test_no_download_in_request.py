@@ -1,5 +1,7 @@
-"""No request waits for a model to download (audit 2026-12-24): stanza's 190 MB held every phrase of a new node. Stubs,
-no models, no network. Needs fastapi: python tests/test_no_download_in_request.py  (finds services/ next to tests/)"""
+"""No request waits for a model to download (audit 2026-12-24): stanza's 190 MB held every phrase of a new node, the
+punctuation model's 1.1 GB every translation. Stubs, no models, no network. Needs fastapi and huggingface_hub:
+python tests/test_no_download_in_request.py  (finds services/ next to tests/)"""
+import asyncio
 import os
 import re
 import subprocess
@@ -123,8 +125,77 @@ def a_failed_stanza_download_does_not_fail_the_phrase(app):
     assert len(Download.made) == 2
 
 
+# ---- translate ------------------------------------------------------------------------------------------------------
+class Request:
+    async def is_disconnected(self):
+        return False
+
+
+async def worker_answers(fn, *args, request=None):
+    return [["Так."], "opus"] if fn.__name__ == "translate" else ["Так."]
+
+
+def status(app, coro):
+    try:
+        asyncio.run(coro)
+        return 200
+    except app.HTTPException as exc:
+        return exc.status_code
+
+
+def ask(app, text="так"):
+    return status(app, app.punctuate(app.PunctuateRequest(text=text), Request()))
+
+
+def new_node(app):
+    app.punct.ready = lambda: False
+    app._run, app.subprocess.Popen = worker_answers, Download
+    app._fetch, app._fetch_at = None, 0.0
+    Download.made.clear()
+
+
+def punctuate_answers_503_at_once_while_the_model_downloads(app):
+    new_node(app)
+    assert ask(app) == 503 and len(Download.made) == 1
+    req = app.TranslateRequest(text="yes", source="en", punctuate=True)
+    assert status(app, app.translate(req, Request())) == 503
+    app.punct.ready = lambda: True
+    assert ask(app) == 200
+
+
+def translation_goes_on_meanwhile(app):
+    new_node(app)
+    assert ask(app) == 503
+    assert status(app, app.translate(app.TranslateRequest(text="yes", source="en"), Request())) == 200
+
+
+def one_download_at_a_time(app):
+    new_node(app)
+    assert [ask(app) for _ in range(3)] == [503] * 3 and len(Download.made) == 1
+    Download.made[0].returncode = 1   # it failed: not again for a minute
+    assert ask(app) == 503 and len(Download.made) == 1
+    app._fetch_at -= 61
+    assert ask(app) == 503 and len(Download.made) == 2
+    assert [d.function for d in Download.made] == ["punct.fetch"] * 2
+
+
+def the_model_is_there_only_with_all_its_files(app):
+    snap = os.path.join(os.environ["HF_HOME"], "hub", "models--" + app.punct.REPO.replace("/", "--"), "snapshots",
+                        app.punct.REVISION)
+    os.makedirs(snap)
+    assert not app.punct.ready()
+    for name in ("config.yaml", "sp.model"):
+        open(os.path.join(snap, name), "w").close()
+    assert not app.punct.ready()
+    open(os.path.join(snap, "model.onnx"), "w").close()
+    assert app.punct.ready()
+
+
 TESTS = {"tts": (a_word_gets_its_stress_while_stanza_downloads, a_node_that_has_stanza_uses_it_at_once,
-                 a_half_downloaded_stanza_is_not_loaded, a_failed_stanza_download_does_not_fail_the_phrase)}
+                 a_half_downloaded_stanza_is_not_loaded, a_failed_stanza_download_does_not_fail_the_phrase),
+         "translate": (the_model_is_there_only_with_all_its_files,
+                       punctuate_answers_503_at_once_while_the_model_downloads, translation_goes_on_meanwhile,
+                       one_download_at_a_time)}
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:   # one service per process: both have an app.py and a worker.py

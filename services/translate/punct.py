@@ -13,11 +13,26 @@ import re
 
 REPO = "1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase"
 REVISION = "d1769a597ce8dfaa070d436bc67d4ee761f58884"
+FILES = ["model.onnx", "sp.model", "config.yaml"]
 OVERLAP = 16
 BATCH_TOKENS = 4096
 ACRONYM = "<ACRONYM>"
 _EXISTING = re.compile(r"[.,!?;:…«»\"“”„()\[\]¿¡]|(?<!\w)[-–—](?!\w)")  # punctuation the model will redo
 _model = None
+
+
+def ready() -> bool:
+    """Every file of the model is in the cache (a file appears there once it is whole)."""
+    from huggingface_hub import try_to_load_from_cache
+
+    return all(isinstance(try_to_load_from_cache(REPO, f, revision=REVISION), str) for f in FILES)
+
+
+def fetch() -> None:
+    """Downloads the model (1.1 GB), in a process of its own (app._punctuate): a cut download starts from zero."""
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(REPO, revision=REVISION, allow_patterns=FILES)
 
 
 def _load():
@@ -29,11 +44,7 @@ def _load():
         import yaml
         from huggingface_hub import snapshot_download
 
-        kw = dict(revision=REVISION, allow_patterns=["model.onnx", "sp.model", "config.yaml"])
-        try:  # local cache first: online loads re-check the HF CDN, which can hang here
-            path = snapshot_download(REPO, local_files_only=True, **kw)
-        except Exception:
-            path = snapshot_download(REPO, **kw)
+        path = snapshot_download(REPO, revision=REVISION, allow_patterns=FILES, local_files_only=True)  # see ready()
         cfg = yaml.safe_load(open(os.path.join(path, "config.yaml"), encoding="utf-8"))
         so = ort.SessionOptions()
         so.intra_op_num_threads = int(os.environ.get("TRANSLATE_THREADS", "2"))
