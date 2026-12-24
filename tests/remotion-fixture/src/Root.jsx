@@ -1,4 +1,5 @@
-import { AbsoluteFill, Audio, Composition, interpolate, staticFile, useCurrentFrame } from "remotion";
+import { useEffect, useState } from "react";
+import { AbsoluteFill, Audio, Composition, continueRender, delayRender, interpolate, staticFile, useCurrentFrame } from "remotion";
 
 // 120 frames at 30 fps, 320x180: a moving bar, the frame number and a 4 s tone
 const Fixture = ({ title }) => {
@@ -26,6 +27,17 @@ const Clear = () => {
   );
 };
 
+// the colour a file of public/ names, grey where there is none: what a job's own files are tested with
+const Given = () => {
+  const [colour, setColour] = useState(null);
+  const [handle] = useState(() => delayRender());
+  useEffect(() => {
+    fetch(staticFile("given/color.txt")).then((r) => (r.ok ? r.text() : "#808080"))
+      .then((t) => { setColour(t.trim()); continueRender(handle); });
+  }, [handle]);
+  return <AbsoluteFill style={{ backgroundColor: colour }} />;
+};
+
 export const Root = () => (
   <>
     <Composition id="Fixture" component={Fixture} durationInFrames={120} fps={30} width={320} height={180}
@@ -34,5 +46,6 @@ export const Root = () => (
     <Composition id="Odd" component={Fixture} durationInFrames={10} fps={30} width={321} height={181}
                  defaultProps={{ title: "odd" }} />
     <Composition id="Clear" component={Clear} durationInFrames={10} fps={30} width={320} height={180} />
+    <Composition id="Given" component={Given} durationInFrames={5} fps={30} width={320} height={180} />
   </>
 );

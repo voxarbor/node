@@ -38,12 +38,30 @@ try {
     process.exit(3);
   }
   const frames = b - a + 1;
-  // the encoder gets an even size (Remotion drops the odd pixel): "square pixels" is said for that one
+  // the encoder gets an even size (Remotion drops the odd pixel). A draft (scale below 1): each side of the video is
+  // the even number nearest to side x scale
   const even = (n) => n - (n % 2);
-  // screenshots are png on a transparent page, and the conversion to yuv would drop the alpha (a fade would come out
-  // at full strength): blend onto black first. "copy," marks the raw frames of shared memory, which are on black
-  const onBlack = (args) => args.map((v, i) => (args[i - 1] === "-vf" && !v.startsWith("copy,")
-    ? `scale=alphablend=uniform_color,format=rgb24,${v}` : v));
+  const scale = job.scale ?? 1;
+  const [w, h] = [even(comp.width), even(comp.height)];
+  const [W, H] = [w, h].map((n) => Math.max(2, 2 * Math.round((n * scale) / 2)));
+  // Remotion's own scale draws only where both sides come out whole (and even): it draws at the next such factor,
+  // k / gcd(w, h), and ffmpeg makes the rest
+  let factor = 1;
+  if (scale < 1) {
+    let g = w, rest = h;
+    while (rest) [g, rest] = [rest, g % rest];
+    const fits = (f) => [w * f, h * f].every((n) => Number.isInteger(n) && n % 2 === 0);
+    let k = Math.max(1, Math.ceil(Math.max((W * g) / w, (H * g) / h) - 1e-9));
+    while (k < g && !fits(k / g)) k++;
+    factor = k / g;
+  }
+  // filters before the colour conversion: the draft's exact size; and screenshots are png on a transparent page, whose
+  // alpha the conversion to yuv would drop (a fade would come out at full strength): blend onto black first. "copy,"
+  // marks the raw frames of shared memory, which are on black already
+  const size = scale < 1 ? `${W}:${H}` : "";
+  const before = (v) => (v.startsWith("copy,") ? (size ? `copy,scale=${size},${v.slice(5)}` : v)
+    : `scale=${size && `${size}:`}alphablend=uniform_color,format=rgb24,${v}`);
+  const filtered = (args) => args.map((v, i) => (args[i - 1] === "-vf" ? before(v) : v));
   let last = 0;
   const told = ({ renderedFrames, progress }) => {
     const now = Date.now();
@@ -60,16 +78,19 @@ try {
   } else {
     await renderMedia({
       ...common, codec: job.codec, crf: job.crf, pixelFormat: job.pix_fmt, muted: true,
+      // a draft: the composition as scale 1 draws it (even sides, so Remotion takes no more off them), made smaller
+      ...(scale < 1 && { composition: { ...comp, width: w, height: h }, scale: factor }),
       x264Preset: job.codec === "h264" ? "medium" : undefined,  // the same encoder settings on every node
       // the picture is the same on every node, however it takes the frames: Remotion's shared-memory capture (Linux)
       // gives raw RGB, its fallback (Windows; Linux with /dev/shm full) screenshots, JPEG by default: yuvj420p, BT.601
       colorSpace: "bt709", imageFormat: "png", disableSharedMemoryCapture: job.shared_memory === false,
       // and so are the headers: only the screenshots carry an aspect ratio (1:1), and concat -c copy keeps one SPS
       ffmpegOverride: ({ type, args }) => (type === "pre-stitcher"
-        ? [...onBlack(args.slice(0, -2)), "-aspect", `${even(comp.width)}:${even(comp.height)}`, ...args.slice(-2)] : args),
+        ? [...filtered(args.slice(0, -2)), "-aspect", `${W}:${H}`, ...args.slice(-2)] : args),
     });
   }
-  out({ type: "done", file: job.output, frames, seconds: frames / comp.fps });
+  out({ type: "done", file: job.output, frames, seconds: frames / comp.fps,
+        ...(job.part !== "audio" && { width: W, height: H }) });
 } catch (e) {
   const msg = String(e && e.message || e);
   const code = /Could not find composition|No composition with the ID/i.test(msg) ? "no_composition" : "render_failed";

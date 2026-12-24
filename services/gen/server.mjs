@@ -1,6 +1,7 @@
 // VoxArbor Node /gen (docs/gateway.md «Generation: /gen, Remotion Render»): long jobs with progress and cancel.
 // Model "remotion" (kind render): one part of a Remotion composition per job (video frames a-b, its audio, or
-// composition info). Bundles come from the coordinator by sha256 (via the connector) and stay in an LRU cache.
+// composition info). Bundles, and files apart from them, come from the coordinator by sha256 (via the connector) and
+// stay in one LRU cache.
 // One job runs at a time (slots 1); a new job waits while the node serves viewers or TTS, or the machine is busy.
 import { spawn, execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -18,6 +19,8 @@ const WIN = process.platform === "win32";  // VoxArbor Desktop runs gen as a pla
 const API_KEY = env.API_KEY || "";
 const CACHE = env.GEN_CACHE_DIR || "/cache";
 const BUNDLES = path.join(CACHE, "bundles");
+const FILES = path.join(CACHE, "files");  // files of jobs sent apart from a bundle, by sha256
+const INPUTS = ["bundle", "file"];        // the roles of inputs taken (the coordinator sends files only where "file" is)
 const OUT = path.join(CACHE, "out");
 // a temp folder per part (Remotion copies the media there, Chrome keeps its profile): on the cache disk, not in the
 // 2 GB tmpfs, and removed with the part, so a killed render leaves nothing
@@ -35,6 +38,7 @@ const DEVICE = env.GEN_DEVICE || "cpu";                  // cuda on GPU nodes (c
 const GL_DEFAULT = env.GEN_GL || "swangle";
 const OUTPUT_TTL_S = Number(env.GEN_OUTPUT_TTL_S || 7200);
 const PROPS_MAX = 256 * 1024;
+const BODY_MAX = PROPS_MAX + 4 * 1024 * 1024;  // a job's body: its props and up to 2000 files with long paths
 const REMOTION = JSON.parse(fs.readFileSync(new URL("./node_modules/remotion/package.json", import.meta.url))).version;
 // older Remotion versions rendered during a transition, each in /app/versions/<v> with its own npm ci (none now;
 // 4.0.545 was removed in gen 0.3.0)
@@ -70,7 +74,9 @@ export const SETTINGS = {
     frames: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 2, maxItems: 2,
               description: "[from, to] inclusive; default the whole composition" },
     codec: { type: "string", enum: ["h264", "h265"], default: "h264" },
-    crf: { type: "integer", minimum: 0, maximum: 51, default: 18 },
+    crf: { type: "integer", minimum: 0, maximum: 51, default: 18, description: "h264: 1-51; 0 is h265's only" },
+    scale: { type: "number", minimum: 0.25, maximum: 1, default: 1,
+             description: "below 1: a draft, each side of the video rounded to an even number" },
     pix_fmt: { type: "string", enum: ["yuv420p", "yuv444p"], default: "yuv420p" },
     concurrency: { type: "integer", minimum: 0, maximum: 64, default: 0, description: "0: the node decides" },
     gl: { type: "string", enum: ["", "swangle", "angle", "vulkan", "egl"], default: "",
@@ -145,7 +151,7 @@ async function busyReason() {
   return null;
 }
 
-// ---------------------------------------------------------------- bundle cache --------------------------------
+// ---------------------------------------------------------------- cache: bundles and files ---------------------
 async function diskFreeGB(dir) {
   const s = await fsp.statfs(dir);
   return (s.bavail * s.bsize) / 1e9;
@@ -165,19 +171,30 @@ function cachedBundles() {
   } catch { return []; }
 }
 
-async function evict(needBytes) {
+const cachedFiles = () => {
+  try { return fs.readdirSync(FILES).filter((f) => /^[0-9a-f]{64}$/.test(f)); } catch { return []; }
+};
+
+// room for needBytes under GEN_CACHE_GB: bundles and files go, least recently used first; what the running part
+// uses (keep: its sha256s) stays
+async function evict(needBytes, keep) {
   const items = [];
   for (const sha of cachedBundles()) {
     const m = readJSON(path.join(BUNDLES, sha, "meta.json"));
-    items.push({ sha, bytes: m?.bytes || 0, used: m?.used || 0 });
+    items.push({ sha, at: path.join(BUNDLES, sha), bytes: m?.bytes || 0, used: m?.used || 0 });
+  }
+  for (const sha of cachedFiles()) {
+    const st = await fsp.stat(path.join(FILES, sha)).catch(() => null);
+    if (st) items.push({ sha, at: path.join(FILES, sha), bytes: st.size, used: st.mtimeMs / 1000 });
   }
   let total = items.reduce((s, i) => s + i.bytes, 0);
   items.sort((x, y) => x.used - y.used);
-  while (items.length && total + needBytes > CACHE_GB * 1e9) {
-    const i = items.shift();
-    await fsp.rm(path.join(BUNDLES, i.sha), { recursive: true, force: true });
+  for (const i of items) {
+    if (total + needBytes <= CACHE_GB * 1e9) break;
+    if (keep.has(i.sha)) continue;
+    await fsp.rm(i.at, { recursive: true, force: true });
     total -= i.bytes;
-    log("bundle evicted", i.sha.slice(0, 12));
+    log("evicted", path.basename(path.dirname(i.at)), i.sha.slice(0, 12));
   }
 }
 
@@ -211,36 +228,103 @@ function run(cmd, args) {
     err ? reject(new Error(`${cmd}: ${String(stderr || err.message).slice(0, 300)}`)) : resolve()));
 }
 
-// the bundle download runs in curl, a separate process: whatever happens to the transfer cannot take gen down
-// (undici's fetch asserted on large bodies, fi · vot · gpu: 600 MB). curl retries itself; sha256 is checked after.
-async function download(url, dest, job) {  // -> sha256 hex of what was written
+const canceled = () => Object.assign(new Error("canceled"), { code: "canceled" });
+
+// downloads run in curl, a separate process: whatever happens to a transfer cannot take gen down (undici's fetch
+// asserted on large bodies, fi · vot · gpu: 600 MB). One try here; before: the job's bytes of its earlier inputs.
+function curl(url, dest, hdr, job, before) {
+  return new Promise((resolve, reject) => {
+    const p = spawn("curl", ["-fsS", "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "120",
+                             "-H", `@${hdr}`, "-o", dest, url], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    job.fetch_proc = p;
+    let err = "";
+    p.stderr.on("data", (d) => { err = (err + d).slice(-500); });
+    const tick = setInterval(() => fsp.stat(dest).then((st) => { job.fetched_bytes = before + st.size; }, () => {}), 1000);
+    p.on("close", (code) => {
+      clearInterval(tick); job.fetch_proc = null;
+      if (job.status === "canceled") return reject(canceled());
+      if (code === 0) return resolve();
+      const refused = /error: (?!408|429)4\d\d/.test(err);  // no such input: asking again would not change that
+      reject(Object.assign(new Error(`download: curl ${code} ${err.trim()}`),
+                           { code: refused ? "input_unavailable" : "input_fetch" }));
+    });
+  });
+}
+
+// url -> dest, which then holds the bytes of sha256 (else it is removed); what: names the input in the error
+async function download(url, dest, sha256, job, what) {
   const hdr = path.join(os.tmpdir(), `gen-auth-${process.pid}-${Date.now()}`);
+  const before = job.fetched_bytes || 0;
   await fsp.writeFile(hdr, `Authorization: Bearer ${API_KEY}\n`, { mode: 0o600 });  // not in the process list
   try {
-    await new Promise((resolve, reject) => {
-      const p = spawn("curl", ["-fsS", "--retry", "5", "--retry-all-errors", "--retry-delay", "3",
-                               "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "120",
-                               "-H", `@${hdr}`, "-o", dest, url], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-      job.fetch_proc = p;
-      let err = "";
-      p.stderr.on("data", (d) => { err = (err + d).slice(-500); });
-      const tick = setInterval(() => fsp.stat(dest).then((st) => { job.fetched_bytes = st.size; }, () => {}), 1000);
-      p.on("close", (code) => {
-        clearInterval(tick); job.fetch_proc = null;
-        if (job.status === "canceled") return reject(Object.assign(new Error("canceled"), { code: "canceled" }));
-        if (code === 0) return resolve();
-        const http4 = /error: (4\d\d)/.exec(err);
-        reject(Object.assign(new Error(`bundle download: curl ${code} ${err.trim()}`),
-                             { code: http4 ? "input_unavailable" : "input_fetch" }));
-      });
-    });
+    for (let again = 5; ; again--) {
+      try { await curl(url, dest, hdr, job, before); break; }
+      catch (e) {
+        if (!again || e.code !== "input_fetch") throw e;
+        await new Promise((r) => setTimeout(r, 3000));
+        if (job.status === "canceled") throw canceled();
+      }
+    }
+    const hash = createHash("sha256");
+    await pipeline(fs.createReadStream(dest), hash);
+    job.fetched_bytes = before + (await fsp.stat(dest)).size;
+    if (hash.digest("hex") !== sha256) throw Object.assign(new Error("sha256 does not match"), { code: "input_corrupt" });
+  } catch (e) {
+    await fsp.rm(dest, { force: true });
+    e.message = `${what}: ${e.message}`;
+    throw e;
   } finally {
     await fsp.rm(hdr, { force: true });
   }
-  const hash = createHash("sha256");
-  await pipeline(fs.createReadStream(dest), hash);
-  job.fetched_bytes = (await fsp.stat(dest)).size;
-  return hash.digest("hex");
+}
+
+const shas = (job) => new Set([job.input.sha256, ...job.apart.map((f) => f.sha256)]);
+
+// the job's files apart from its bundle into the cache, each sha256 once
+async function ensureFiles(job) {
+  await fsp.mkdir(FILES, { recursive: true });
+  const missing = [];
+  for (const f of new Map(job.apart.map((f) => [f.sha256, f])).values()) {
+    const at = path.join(FILES, f.sha256);
+    const st = await fsp.stat(at).catch(() => null);
+    if (st && (!f.bytes || st.size === f.bytes)) await fsp.utimes(at, now(), now());  // used now: evicted last
+    else missing.push(f);
+  }
+  if (!missing.length) return;
+  const need = missing.reduce((s, f) => s + f.bytes, 0);
+  await evict(need, shas(job));
+  if ((await diskFreeGB(FILES)) - need / 1e9 < MIN_FREE_GB) throw Object.assign(new Error(
+    `less than ${MIN_FREE_GB} GB would stay free on the disk`), { code: "disk_full" });
+  for (const f of missing) {
+    if (job.status === "canceled") return;
+    job.status = "fetching";
+    const tmp = path.join(FILES, `.${f.sha256}.${process.pid}.part`);
+    await download(`${MEDIA_URL}/${f.sha256}`, tmp, f.sha256, job, `file ${f.path} (${f.sha256})`);
+    await fsp.rename(tmp, path.join(FILES, f.sha256));
+  }
+}
+
+// src at dest by a link; a copy where the system cannot link (another volume, FAT). Never over what is there.
+async function place(src, dest) {
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  try { await fsp.link(src, dest); }
+  catch (e) {
+    if (e.code === "EEXIST") throw e;
+    await fsp.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+    if ((await diskFreeGB(TMP)) < MIN_FREE_GB) throw Object.assign(new Error(
+      `less than ${MIN_FREE_GB} GB free on the disk after copying the files`), { code: "disk_full" });
+  }
+}
+
+// the serve folder of a part that has files of its own, so that no other job ever sees them. The job's files go in
+// first: they win over the bundle's, and nothing is ever written through a link into the cache.
+async function serveDir(job, root, dir) {
+  for (const f of job.apart) await place(path.join(FILES, f.sha256), path.join(dir, ...f.path.split("/")));
+  for (const e of await fsp.readdir(root, { recursive: true, withFileTypes: true })) {
+    if (!e.isFile()) continue;
+    const src = path.join(e.parentPath ?? e.path, e.name);
+    await place(src, path.join(dir, path.relative(root, src))).catch((x) => { if (x.code !== "EEXIST") throw x; });
+  }
 }
 
 async function ensureBundle(job) {
@@ -254,22 +338,12 @@ async function ensureBundle(job) {
   }
   await fsp.mkdir(BUNDLES, { recursive: true });
   const need = (bytes || 0) * 3;  // archive + unpacked, roughly
-  await evict(need);
+  await evict(need, shas(job));
   if ((await diskFreeGB(BUNDLES)) - need / 1e9 < MIN_FREE_GB) throw Object.assign(new Error(
     `less than ${MIN_FREE_GB} GB would stay free on the disk`), { code: "disk_full" });
   job.status = "fetching";
   const tmp = path.join(BUNDLES, `.${sha256}.${process.pid}.part`);
-  let digest;
-  try {
-    digest = await download(`${MEDIA_URL}/${sha256}`, tmp, job);
-  } catch (e) {
-    await fsp.rm(tmp, { force: true });
-    throw e;
-  }
-  if (digest !== sha256) {
-    await fsp.rm(tmp, { force: true });
-    throw Object.assign(new Error("bundle: sha256 does not match"), { code: "input_corrupt" });
-  }
+  await download(`${MEDIA_URL}/${sha256}`, tmp, sha256, job, "bundle");
   const work = path.join(BUNDLES, `.${sha256}.${process.pid}.dir`);
   await fsp.rm(work, { recursive: true, force: true });
   await fsp.mkdir(work);
@@ -305,6 +379,11 @@ async function ensureBundle(job) {
 }
 
 // ---------------------------------------------------------------- jobs ----------------------------------------
+// a path of a job's file stays inside the bundle's folder, on Windows too (its devices, names ending in "." or " ")
+const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)/i;
+const inside = (p) => typeof p === "string" && !/[\\<>:"|?*\x00-\x1f]/.test(p)
+  && p.split("/").every((n) => n && !/[. ]$/.test(n) && !DEVICE_NAME.test(n));
+
 function validate(body) {
   const err = (m) => { throw Object.assign(new Error(m), { status: 422 }); };
   if (!body || typeof body !== "object") err("JSON object expected");
@@ -317,6 +396,8 @@ function validate(body) {
     if (!spec) err(`settings.${k}: not a setting of model remotion`);
     if (spec.type === "integer" && !(Number.isInteger(v) && v >= spec.minimum && v <= spec.maximum))
       err(`settings.${k}: integer ${spec.minimum}..${spec.maximum}`);
+    if (spec.type === "number" && !(typeof v === "number" && v >= spec.minimum && v <= spec.maximum))
+      err(`settings.${k}: number ${spec.minimum}..${spec.maximum}`);
     if (spec.type === "string" && (typeof v !== "string" || (spec.enum && !spec.enum.includes(v)) || v.length > (spec.maxLength || 1e9)))
       err(`settings.${k}: ${spec.enum ? spec.enum.map((x) => JSON.stringify(x)).join(" | ") : "string"}`);
   }
@@ -325,6 +406,8 @@ function validate(body) {
   if (JSON.stringify(s.props || {}).length > PROPS_MAX) err("settings.props: larger than 256 KB");
   if (s.frames !== undefined && !(Array.isArray(s.frames) && s.frames.length === 2 && s.frames.every((x) => Number.isInteger(x) && x >= 0) && s.frames[0] <= s.frames[1]))
     err("settings.frames: [from, to], integers, from <= to");
+  if (s.crf === 0 && (s.codec || "h264") === "h264")  // Remotion's own refusal: lossless H.264 does not play everywhere
+    err("settings.crf: h264 takes 1..51 (0 is h265's only)");
   if (s.gl === "vulkan" && DEVICE !== "cuda") err("settings.gl: vulkan only on a GPU node");
   if (s.remotion_version && !VERSIONS.includes(s.remotion_version))
     err(`unsupported_remotion_version: this node renders ${VERSIONS.join(", ")}`);
@@ -332,7 +415,16 @@ function validate(body) {
   if (!inp || !/^[0-9a-f]{64}$/.test(inp.sha256 || "")) err("inputs: [{role: \"bundle\", sha256}] required");
   if (body.lease_s !== undefined && !(Number.isInteger(body.lease_s) && body.lease_s >= 60 && body.lease_s <= LEASE_MAX_S))
     err(`lease_s: integer 60..${LEASE_MAX_S}`);
-  return { settings: s, input: { sha256: inp.sha256, bytes: Number(inp.bytes) || 0 }, lease_s: body.lease_s || 0 };
+  const apart = (body.inputs || []).filter((i) => i && i.role === "file");
+  const taken = new Set();
+  for (const f of apart) {
+    if (!/^[0-9a-f]{64}$/.test(f.sha256 || "")) err("inputs: a file needs its sha256");
+    if (!inside(f.path)) err(`inputs: a file's path stays inside the bundle: ${JSON.stringify(f.path)?.slice(0, 200)}`);
+    if (taken.has(f.path.toLowerCase())) err(`inputs: two files at ${f.path.slice(0, 200)}`);
+    taken.add(f.path.toLowerCase());
+  }
+  return { settings: s, input: { sha256: inp.sha256, bytes: Number(inp.bytes) || 0 }, lease_s: body.lease_s || 0,
+           apart: apart.map((f) => ({ sha256: f.sha256, path: f.path, bytes: Number(f.bytes) || 0 })) };
 }
 
 function view(j) {
@@ -360,6 +452,7 @@ async function pump() {
   running = job;
   try { await work(job); }
   catch (e) {
+    if (e.code === "ENOSPC") e.code = "disk_full";
     if (job.status !== "canceled") { job.status = "error"; job.error = e.message; job.error_code = e.code || job.error_code || "failed"; }
     log("job", job.id, job.status, job.error || "");
   } finally {
@@ -380,64 +473,70 @@ async function work(job) {
     throw Object.assign(new Error(`unsupported_remotion_version: the bundle uses remotion ${ver}, this node renders ${VERSIONS.join(", ")}`),
                         { code: "unsupported_remotion_version" });
   job.remotion = ver;
+  if (job.apart.length) await ensureFiles(job);
+  if (job.status === "canceled") return;
   const part = s.part || "video";
   await fsp.mkdir(OUT, { recursive: true });
   const file = path.join(OUT, `${job.id}.${part === "audio" ? "wav" : "mp4"}`);
   job.partial = file;  // removed when the part does not end "done" (audit #11)
   if ((await diskFreeGB(OUT)) < MIN_FREE_GB) throw Object.assign(new Error(
     `less than ${MIN_FREE_GB} GB free on the disk for the output`), { code: "disk_full" });
-  const req = { serveUrl: path.join(BUNDLES, job.input.sha256, meta.root), composition: s.composition, props: s.props || {},
+  const root = path.join(BUNDLES, job.input.sha256, meta.root);
+  // short: Windows paths end at 260 characters and Chrome's profile is deep
+  const tmp = path.join(TMP, randomBytes(4).toString("hex"));
+  fs.mkdirSync(tmp, { recursive: true });
+  const req = { serveUrl: job.apart.length ? path.join(tmp, "serve") : root, composition: s.composition, props: s.props || {},
                 part, frames: s.frames, codec: s.codec || "h264", crf: s.crf ?? 18, pix_fmt: s.pix_fmt || "yuv420p",
+                scale: s.scale ?? 1,
                 concurrency: Math.min(CORES, s.concurrency || CONCURRENCY),  // Remotion refuses more than CORES
                 gl: s.gl || GL_DEFAULT, output: file, remotion_dir: remotionDir(ver), shared_memory: SHARED_MEMORY };
-  job.status = "running";
-  const t0 = now();
-  const res = await new Promise((resolve) => {
-    const renderArgs = [process.execPath, path.join(HERE, "render.mjs")];
-    // short: Windows paths end at 260 characters and Chrome's profile is deep. Made without an await, so that no
-    // cancel can slip in between "running" and the spawn
-    const tmp = path.join(TMP, randomBytes(4).toString("hex"));
-    fs.mkdirSync(tmp, { recursive: true });
-    const p = spawn(WIN ? renderArgs[0] : "nice", WIN ? renderArgs.slice(1) : ["-n", "10", ...renderArgs],
-                    { stdio: ["pipe", "pipe", "pipe"], detached: !WIN, windowsHide: true,
-                      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "API_KEY")),  // the bundle's JS never sees the node token (Fable #8)
-                             TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
-    if (WIN) { try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* gone */ } }
-    job.proc = p;
-    let buf = "", stderr = "", last = null;
-    p.stdout.on("data", (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m.type === "info") {
-          job.info = m;
-          if (part !== "info") job.frames = (s.frames ? s.frames[1] - s.frames[0] : m.frames_total - 1) + 1;
-        } else if (m.type === "progress") {
-          job.frames_done = m.frames_done; job.progress = Math.round(m.progress * 1000) / 1000;
-          const el = now() - t0; job.eta_s = m.progress > 0.02 ? Math.round(el / m.progress - el) : null;
-        } else last = m;
-      }
+  let t0, res;
+  try {
+    if (job.apart.length) await serveDir(job, root, req.serveUrl);
+    if (job.status === "canceled") return;
+    job.status = "running";  // no await from here to the spawn, so that no cancel can slip in between
+    t0 = now();
+    res = await new Promise((resolve) => {
+      const renderArgs = [process.execPath, path.join(HERE, "render.mjs")];
+      const p = spawn(WIN ? renderArgs[0] : "nice", WIN ? renderArgs.slice(1) : ["-n", "10", ...renderArgs],
+                      { stdio: ["pipe", "pipe", "pipe"], detached: !WIN, windowsHide: true,
+                        env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "API_KEY")),  // the bundle's JS never sees the node token (Fable #8)
+                               TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+      if (WIN) { try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* gone */ } }
+      job.proc = p;
+      let buf = "", stderr = "", last = null;
+      p.stdout.on("data", (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 1);
+          let m; try { m = JSON.parse(line); } catch { continue; }
+          if (m.type === "info") {
+            job.info = m;
+            if (part !== "info") job.frames = (s.frames ? s.frames[1] - s.frames[0] : m.frames_total - 1) + 1;
+          } else if (m.type === "progress") {
+            job.frames_done = m.frames_done; job.progress = Math.round(m.progress * 1000) / 1000;
+            const el = now() - t0; job.eta_s = m.progress > 0.02 ? Math.round(el / m.progress - el) : null;
+          } else last = m;
+        }
+      });
+      p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
+      p.stdin.end(JSON.stringify(req));
+      const watch = setInterval(async () => {  // the output grows: stop before the disk is full (audit #11)
+        if ((await diskFreeGB(OUT).catch(() => Infinity)) < MIN_FREE_GB / 2) {
+          job.disk_full = true;
+          killTree(p.pid);
+        }
+      }, 5000);
+      p.on("close", (code) => { clearInterval(watch); resolve({ code, last, stderr }); });
     });
-    p.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
-    p.stdin.end(JSON.stringify(req));
-    const watch = setInterval(async () => {  // the output grows: stop before the disk is full (audit #11)
-      if ((await diskFreeGB(OUT).catch(() => Infinity)) < MIN_FREE_GB / 2) {
-        job.disk_full = true;
-        killTree(p.pid);
-      }
-    }, 5000);
-    p.on("close", (code) => {
-      clearInterval(watch);
-      // not awaited: the part's status does not wait; retries: killed Chrome processes hold files for a moment
-      const gone = () => fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
-        .catch((e) => log("temp folder not removed:", e.message));
-      gone();
-      setTimeout(gone, 2000);  // a killed Chrome (its own process group) can write its profile once more as it exits
-      resolve({ code, last, stderr });
-    });
-  });
+  } finally {
+    // not awaited: the part's status does not wait; retries: killed Chrome processes hold files for a moment
+    const gone = () => fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 })
+      .catch((e) => log("temp folder not removed:", e.message));
+    gone();
+    setTimeout(gone, 2000);  // a killed Chrome (its own process group) can write its profile once more as it exits
+  }
   if (job.status === "canceled") return;
   if (job.disk_full) throw Object.assign(new Error(`the disk ran low (< ${MIN_FREE_GB / 2} GB free) while rendering`),
                                          { code: "disk_full" });
@@ -463,7 +562,7 @@ async function work(job) {
     const bytes = (await fsp.stat(final)).size;
     job.outputs = [{ sha256: sha, mime: part === "audio" ? "audio/wav" : "video/mp4", bytes, frames: last.frames,
                      seconds: Math.round(last.seconds * 1000) / 1000, frames_total: info.frames_total, fps: info.fps,
-                     width: info.width, height: info.height }];
+                     width: last.width || info.width, height: last.height || info.height }];  // the video's own
     job.files = [final];
     if (part === "video") perf.push([now(), last.frames, now() - t0]);
   }
@@ -526,7 +625,7 @@ async function serveFile(req, res, sha) {
 
 async function health() {
   const reason = running ? null : await busyReason();
-  return { status: "ok", version: VERSION, remotion: REMOTION, picture: PICTURE, platform: process.platform, device: DEVICE, gl_default: GL_DEFAULT, slots: 1,
+  return { status: "ok", version: VERSION, remotion: REMOTION, picture: PICTURE, platform: process.platform, inputs: INPUTS, device: DEVICE, gl_default: GL_DEFAULT, slots: 1,
            busy: Boolean(running) || Boolean(reason), busy_reason: running ? "rendering" : reason,
            paused: env.GEN_PAUSE === "1", running: running ? running.id : null, queued: queue.length,
            // finished results the coordinator has not fetched and deleted yet: the updater waits for them (#16)
@@ -548,7 +647,7 @@ const server = http.createServer(async (req, res) => {
     let m;
     if (req.method === "POST" && url.pathname === "/v1/jobs") {
       const chunks = []; let size = 0;  // bytes, decoded once: a letter split between two chunks stays whole (#83)
-      for await (const c of req) { chunks.push(c); size += c.length; if (size > PROPS_MAX + 64 * 1024) return json(res, 413, { detail: "body too large" }); }
+      for await (const c of req) { chunks.push(c); size += c.length; if (size > BODY_MAX) return json(res, 413, { detail: "body too large" }); }
       const raw = Buffer.concat(chunks).toString("utf8");
       let body; try { body = JSON.parse(raw); } catch { return json(res, 422, { detail: "invalid JSON" }); }
       let v; try { v = validate(body); } catch (e) { return json(res, e.status || 422, { detail: e.message }); }
@@ -604,6 +703,7 @@ setInterval(async () => {  // results the coordinator did not fetch and delete
 fs.rmSync(OUT, { recursive: true, force: true });  // parts of a previous run are of no use (the coordinator retries)
 try { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); }  // nor their temp folders
 catch (e) { log("temp folders not removed:", e.message); }  // a file still held (Windows) must not stop the start
-for (const d of (() => { try { return fs.readdirSync(BUNDLES); } catch { return []; } })())  // half-done downloads, unpacks
-  if (/^\.[0-9a-f]{64}\.\d+\.(part|dir)$/.test(d)) fs.rmSync(path.join(BUNDLES, d), { recursive: true, force: true });
+for (const dir of [BUNDLES, FILES])  // half-done downloads, unpacks
+  for (const d of (() => { try { return fs.readdirSync(dir); } catch { return []; } })())
+    if (/^\.[0-9a-f]{64}\.\d+\.(part|dir)$/.test(d)) fs.rmSync(path.join(dir, d), { recursive: true, force: true });
 server.listen(Number(env.PORT || 8000), env.HOST || "0.0.0.0", () => log(`gen ${VERSION}: remotion ${VERSIONS.join(" + ")}, ${DEVICE}, gl ${GL_DEFAULT}, ${CORES} of ${HOST_CORES} cores, ${(memBytes() / 1e9).toFixed(1)} GB, ${CONCURRENCY} render threads by default`));

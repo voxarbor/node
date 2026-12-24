@@ -13,6 +13,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import wave
 
 IMAGE = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -152,7 +153,7 @@ def probe(path, pix_fmt="yuv420p"):
 
 
 def video(jid, name, **settings):
-    assert call("POST", "/v1/jobs", job(jid, part="video", crf=23, **settings))[0] == 202
+    assert call("POST", "/v1/jobs", job(jid, **{"part": "video", "crf": 23, **settings}))[0] == 202
     j = wait(jid)
     assert j["status"] == "done", j
     f = os.path.join(work, name)
@@ -167,6 +168,55 @@ def same_pixels(a, b, least=float("inf")):  # least: dB of PSNR
     db = re.search(r"average:(inf|[0-9.]+)", r.stderr)
     assert r.returncode == 0 and db and float(db[1]) >= least, (os.path.basename(a), os.path.basename(b), r.stderr[-600:])
     return float(db[1])
+
+
+def given(data):
+    """a file of the job's, kept by the coordinator: (sha256, size)"""
+    sha = hashlib.sha256(data).hexdigest()
+    open(os.path.join(media, sha), "wb").write(data)
+    return sha, len(data)
+
+
+def with_files(jid, files, **settings):
+    """a job with files apart from its bundle: {path: (sha256, size)}; its end"""
+    body = job(jid, **{"composition": "Given", "crf": 23, **settings})
+    body["inputs"] += [{"role": "file", "sha256": sha, "bytes": size, "mime": "application/octet-stream", "path": p}
+                       for p, (sha, size) in files.items()]
+    st, b = call("POST", "/v1/jobs", body)
+    assert st == 202, (st, b)
+    return wait(jid)
+
+
+def output(j, name):
+    assert j["status"] == "done", j
+    f = os.path.join(work, name)
+    fetch(j["outputs"][0]["sha256"], f)
+    assert call("DELETE", f"/v1/jobs/{j['id']}")[0] == 200
+    return f
+
+
+def colour(path):
+    """the RGB of one pixel of the first frame, rounded: red (254, 0, 0) reads as (255, 0, 0)"""
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", "crop=2:2:10:10,format=rgb24", "-frames:v", "1",
+                        "-f", "rawvideo", "-"], capture_output=True, check=True)
+    return tuple(min(255, (v + 8) // 16 * 16) for v in r.stdout[:3])
+
+
+RED, BLUE, GREY = (255, 0, 0), (0, 0, 255), (128, 128, 128)
+
+
+def loudest(path):
+    with wave.open(path) as w:
+        data = w.readframes(w.getnframes())
+    return max(abs(int.from_bytes(data[i:i + 2], "little", signed=True)) for i in range(0, len(data), 2))
+
+
+def looks_like(draft, full, width, height):
+    """PSNR of the draft against the full picture made that size: it is the same picture, not a cut of it"""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-threads", "4", "-i", draft, "-i", full, "-lavfi",
+                        f"[1:v]scale={width}:{height}[r];[0:v][r]psnr", "-f", "null", "-"], capture_output=True, text=True)
+    db = re.search(r"average:(inf|[0-9.]+)", r.stderr)
+    assert r.returncode == 0 and db and float(db[1]) >= 28, (os.path.basename(draft), r.stderr[-600:])
 
 
 def ctl_write(name, data):  # atomically, as the connector does: gen must never read a half-written file
@@ -196,6 +246,7 @@ try:
     assert h["remotion"] == "4.0.547" and h["versions"] == ["4.0.547"], h
     assert h["slots"] == 1 and h["bundles"] == [], h
     assert h["picture"] == "bt709" and h["platform"] == "linux", h
+    assert h["inputs"] == ["bundle", "file"], h
     # errors before any work
     st, b = call("POST", "/v1/jobs", job("bad1", foo=1))
     assert st == 422 and b"settings.foo" in b, (st, b)
@@ -205,6 +256,24 @@ try:
     assert st == 422 and b"unsupported_remotion_version" in b, (st, b)
     st, b = call("POST", "/v1/jobs", job("bad4", gl="vulkan"))
     assert st == 422, (st, b)
+    for n, scale in enumerate((0.2, 1.5, "0.5")):
+        st, b = call("POST", "/v1/jobs", job(f"bad5-{n}", scale=scale))
+        assert st == 422 and b"settings.scale" in b, (st, b)
+    # crf 0: Remotion refuses it for h264 (lossless H.264 does not play everywhere), so it is not taken at all
+    for n, settings in enumerate(({"crf": 0}, {"crf": 0, "codec": "h264"})):
+        st, b = call("POST", "/v1/jobs", job(f"bad6-{n}", **settings))
+        assert st == 422 and b"settings.crf" in b, (st, b)
+    # a file's path stays inside the bundle, on Windows too; two files never share one
+    bad = ["../x", "public/../../x", "/etc/x", "public\\x", "C:/x", "public//x", "public/nul", "public/con.txt",
+           "public/a.", "public/a ", "", None]
+    for n, p in enumerate(bad + [["public/a", "public/A"]]):
+        body = job(f"bad7-{n}")
+        body["inputs"] += [{"role": "file", "sha256": "a" * 64, "path": one} for one in (p if isinstance(p, list) else [p])]
+        st, b = call("POST", "/v1/jobs", body)
+        assert st == 422 and b"inputs" in b, (p, st, b)
+    body = job("bad8")
+    body["inputs"] += [{"role": "file", "sha256": "../x", "path": "public/a"}]
+    assert call("POST", "/v1/jobs", body)[0] == 422
     print("validation ok")
 
     # info (fetches and caches the bundle)
@@ -264,6 +333,34 @@ try:
         return [video(f"r-clear-{k}-{c}-{f}", f"clear-{k}-{c}-{f}.mp4", composition="Clear", codec=c, pix_fmt=f)
                 for c, f in clears]
     seen = clear("shm")
+    # a draft (settings.scale): each side of the video the even number nearest to side x scale, square pixels; 0.33 is
+    # no whole number of pixels, which Remotion's own scale cannot draw
+    full = video("r-full", "full.mp4", frames=[0, 9])
+    one = video("r-one", "one.mp4", frames=[0, 9], scale=1)
+    assert probe(one)["extradata_hash"] == probe(full)["extradata_hash"], "scale 1 is the full picture"
+    same_pixels(full, one)
+    DRAFTS = [("Fixture", 0.5, 160, 90), ("Fixture", 0.33, 106, 60), ("Fixture", 0.25, 80, 46), ("Odd", 0.5, 160, 90),
+              ("Clear", 0.33, 106, 60)]
+    def drafts(k):
+        made = []
+        for n, (comp, scale, width, height) in enumerate(DRAFTS):
+            assert call("POST", "/v1/jobs", job(f"r-d{k}-{n}", composition=comp, scale=scale, frames=[0, 9], crf=23))[0] == 202
+            j = wait(f"r-d{k}-{n}")
+            assert j["status"] == "done", (comp, scale, j)
+            o = j["outputs"][0]
+            assert (o["width"], o["height"]) == (width, height), (comp, scale, o)
+            f = output(j, f"draft-{k}-{n}.mp4")
+            p = probe(f)
+            assert (p["width"], p["height"]) == (width, height), (comp, scale, p)
+            made.append(f)
+        return made
+    small = drafts("shm")
+    looks_like(small[0], full, 160, 90)
+    looks_like(small[1], full, 106, 60)
+    looks_like(small[2], full, 80, 46)
+    assert call("POST", "/v1/jobs", job("r-di", part="info", scale=0.5))[0] == 202
+    j = wait("r-di")
+    assert (j["outputs"][0]["width"], j["outputs"][0]["height"]) == (320, 180), j  # the composition's own size
     start_gen("-e", "GEN_SHARED_MEMORY=0")
     for normal, shots in ((parts[0], video("r-s-1", "s1.mp4", frames=[0, 59])),
                           (hevc, video("r-s-2", "s265.mp4", codec="h265", frames=[0, 29])),
@@ -278,6 +375,10 @@ try:
     for (codec, pix_fmt), normal, shots in zip(clears, seen, clear("png")):
         assert probe(normal, pix_fmt)["extradata_hash"] == probe(shots, pix_fmt)["extradata_hash"]
         print(f"no background, {codec} {pix_fmt}: {same_pixels(normal, shots, least=60):.1f} dB between the paths")
+    for (comp, scale, width, height), normal, shots in zip(DRAFTS, small, drafts("png")):
+        assert probe(normal)["extradata_hash"] == probe(shots)["extradata_hash"], (comp, scale)
+        db = same_pixels(normal, shots, least=45)
+        print(f"draft {comp} x{scale}: {width}x{height}, {db:.1f} dB between the paths")
     assert heads[0]["extradata_hash"] == heads[1]["extradata_hash"], heads  # one header for the concat
     print("exact picture (yuv420p, tv, bt709, SAR 1:1) on both capture paths: h264, h265, odd size ok")
     start_gen()
@@ -299,6 +400,53 @@ try:
     assert told[-1]["type"] == "done" and "progress" in [m["type"] for m in told[:-1]], told
     assert [m for m in told if m["type"] == "progress"][-1]["frames_done"] == 120, told
     print("audio ok, its progress is told")
+
+    # files apart from the bundle: in a serve folder of the part's own, so no other job ever sees them
+    red, blue = given(b"#ff0000"), given(b"#0000ff")
+    at = "public/given/color.txt"
+    assert colour(output(with_files("r-f-red", {at: red}), "red.mp4")) == RED
+    assert colour(output(with_files("r-f-blue", {at: blue}), "blue.mp4")) == BLUE
+    assert colour(output(with_files("r-f-none", {}), "none.mp4")) == GREY
+    os.remove(os.path.join(media, red[0]))  # cached by sha256: not asked for again
+    assert colour(output(with_files("r-f-red2", {at: red}), "red2.mp4")) == RED
+    no_temp()
+    # a file in place of one of the bundle's: that job's alone, the cached bundle is not written
+    silence = os.path.join(work, "silence.wav")
+    with wave.open(silence, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(48000), w.writeframes(bytes(48000 * 4 * 2))
+    mute = given(open(silence, "rb").read())
+    quiet = output(with_files("r-f-mute", {"public/tone.wav": mute}, part="audio", composition="Fixture"), "quiet.wav")
+    loud = output(with_files("r-f-tone", {}, part="audio", composition="Fixture"), "loud.wav")
+    assert loudest(quiet) == 0 and loudest(loud) > 1000, (loudest(quiet), loudest(loud))
+    # a missing file ends the part at once, named by its path and sha256
+    j = with_files("r-f-gone", {"public/given/gone.png": ("c" * 64, 10)})
+    assert j["status"] == "error" and j["error_code"] == "input_unavailable", j
+    assert "public/given/gone.png" in j["error"] and "c" * 64 in j["error"], j
+    assert j["ended_at"] - j["started_at"] < 6, j
+    # 2000 files with long names: a body far over a bundle-only job's
+    many = {f"public/many/{'я' * 100}{n}.txt": blue for n in range(1999)}
+    assert colour(output(with_files("r-f-many", {**many, at: blue}), "many.mp4")) == BLUE
+    no_temp()
+    # where the system cannot link (another volume, FAT) the files are copied
+    other = os.path.join(work, "other-volume")
+    os.makedirs(other)
+    os.chmod(other, 0o777)
+    start_gen("-v", f"{other}:/cache/files")
+    assert colour(output(with_files("r-f-copy", {at: blue}), "copy.mp4")) == BLUE
+    assert open(os.path.join(other, blue[0]), "rb").read() == b"#0000ff"
+    # one limit for bundles and files (here 1 KB): what the running part uses stays, the rest goes, oldest first
+    start_gen("-e", "GEN_CACHE_GB=0.000001")
+    green = given(b"#00ff00")
+    open(os.path.join(media, red[0]), "wb").write(b"#ff0000")
+    assert colour(output(with_files("r-f-e1", {at: red}), "e1.mp4")) == RED
+    assert colour(output(with_files("r-f-e2", {at: green, "public/given/other.txt": blue}), "e2.mp4")) == (0, 255, 0)
+    kept = sh("docker", "exec", "gentest-gen", "ls", "/cache/files").split()
+    assert sorted(kept) == sorted([green[0], blue[0]]), kept
+    assert sh("docker", "exec", "gentest-gen", "ls", "/cache/bundles").split() == [SHA]
+    start_gen()
+    # crf 0 is still h265's
+    assert probe(video("r-crf0", "crf0.mp4", codec="h265", crf=0, frames=[0, 4]))["width"] == 320
+    print("files apart from the bundle: own serve folder, cache, missing, 2000, copy, eviction ok; crf 0 ok")
 
     # frames out of range: error with frames_total
     call("POST", "/v1/jobs", job("r-1-x-1", frames=[100, 200]))
@@ -459,10 +607,10 @@ try:
     print("#22 shared output survives the first delete ok")
 
     # audit #11: too little disk for the output -> disk_full and no partial file; leftovers of a previous run go
-    sh("docker", "exec", "gentest-gen", "sh", "-c", f"mkdir -p /cache/bundles/.{'a' * 64}.1.part /cache/bundles/.{'b' * 64}.7.dir /cache/tmp/old")
+    sh("docker", "exec", "gentest-gen", "sh", "-c", f"mkdir -p /cache/bundles/.{'a' * 64}.1.part /cache/bundles/.{'b' * 64}.7.dir /cache/files/.{'c' * 64}.3.part /cache/tmp/old")
     h = start_gen("-v", f"{cache}:/cache", "-e", "GEN_MIN_FREE_GB=100000")
     assert h["bundles"] == [SHA], h  # the cached bundle is kept
-    left = sh("docker", "exec", "gentest-gen", "sh", "-c", "ls -A /cache/bundles /cache/out 2>/dev/null || true").split()
+    left = sh("docker", "exec", "gentest-gen", "sh", "-c", "ls -A /cache/bundles /cache/out /cache/files 2>/dev/null || true").split()
     assert not [x for x in left if x.endswith((".part", ".dir"))], left
     assert temp() == [], temp()  # a temp folder of a previous run goes too
     call("POST", "/v1/jobs", job("r-f-1", part="video", frames=[0, 29]))
