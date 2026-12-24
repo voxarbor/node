@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -552,7 +553,7 @@ class Updater:
         self.gateway_sync()
         cmd, env = self.p.compose()
         pr = run(["sh", os.path.join(self.p.wd, "prune.sh")], check=False,
-                 env=dict(env, COMPOSE=" ".join(cmd)), timeout=1800)
+                 env=dict(env, COMPOSE=shlex.join(cmd)), timeout=1800)
         log("prune:", (pr.stdout or pr.stderr).strip().splitlines()[-1:] or "")
         self.replace_self()
 
@@ -665,7 +666,7 @@ class Updater:
             return
         self.st.set(pending_self=now_iso())
         log("replacing myself with", new)
-        run(["docker", "run", "-d", "--rm", "--volumes-from", self.p.container, "--network", "none",
+        run(["docker", "run", "-d", "--rm", "--pull", "never", "--volumes-from", self.p.container, "--network", "none",
              "-e", "UPDATER_REPLACE=" + json.dumps(cmd), "--entrypoint", "python", new, "updater.py", "replace"])
 
     # ------------------------------------------------------------ main loop
@@ -701,7 +702,7 @@ class Updater:
             self.opus_install(man)
             cmd, env = self.p.compose()
             run(cmd + ["restart", "translate"], env=env, timeout=300)
-            pr = run(["sh", os.path.join(self.p.wd, "prune.sh")], check=False, env=dict(env, COMPOSE=" ".join(cmd)),
+            pr = run(["sh", os.path.join(self.p.wd, "prune.sh")], check=False, env=dict(env, COMPOSE=shlex.join(cmd)),
                      timeout=1800)
             log("repair done; prune:", (pr.stdout or pr.stderr).strip().splitlines()[-1:] or "")
             self._repaired = cur
@@ -864,7 +865,7 @@ class Updater:
             # first start after replacing myself: the previous updater image is free now, prune it too (not before a
             # roll back: .env still names the new release, the images of the previous one would go)
             cmd, env = self.p.compose()
-            pr = run(["sh", os.path.join(self.p.wd, "prune.sh")], check=False, env=dict(env, COMPOSE=" ".join(cmd)),
+            pr = run(["sh", os.path.join(self.p.wd, "prune.sh")], check=False, env=dict(env, COMPOSE=shlex.join(cmd)),
                      timeout=1800)
             log("prune after self-replacement:", (pr.stdout or pr.stderr).strip().splitlines()[-1:] or "")
             self.st.set(pending_self=None)

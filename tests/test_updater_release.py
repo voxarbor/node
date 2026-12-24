@@ -445,4 +445,54 @@ n.pull = lambda tag, man, may_run: pulled.append([os.path.basename(f) for f in n
 loop(n, 1)
 assert pulled == [["compose.yaml", "compose.gpu.yaml"]] and n.st.d["state"] == "draining", (pulled, n.st.d)
 print("L2 compose files: .env first, else the label's that still exist; a missing one is an error, not an exit ok")
+
+# ---------- 24.12 L10: a node folder with a space; replacing itself never pulls ----------
+# prune_with_a_space_keeps_current_images: the real prune.sh, called as the updater does, with a fake docker
+root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+n = node()
+spaced = os.path.join(n.p.wd, "my node's folder")
+os.makedirs(os.path.join(spaced, "bin"))
+upd.shutil.copy(os.path.join(root, "prune.sh"), spaced)
+log_file = os.path.join(spaced, "docker.log")
+open(log_file, "w").close()
+open(os.path.join(spaced, "bin", "docker"), "w").write("""#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in
+  compose*"config --images") [ "$4" = --project-directory ] && [ "$5" = "$WANT" ] || exit 1
+                             echo ghcr.io/voxarbor/node-tts:v1.0.0 ;;
+  "images --format"*) echo ghcr.io/voxarbor/node-tts:v1.0.0; echo ghcr.io/voxarbor/node-tts:v0.9.0 ;;
+esac
+""")
+os.chmod(os.path.join(spaced, "bin", "docker"), 0o755)
+n.p.wd, n.p.env_file, n.p.files = spaced, os.path.join(spaced, ".env"), [os.path.join(spaced, "compose.yaml")]
+open(n.p.env_file, "w").write("VOXARBOR_NODE_TAG=v1.0.0\n")
+os.environ.update(PATH=os.path.join(spaced, "bin") + ":" + os.environ["PATH"], LOG=log_file, WANT=spaced)
+fake_run, seen = upd.run, []
+
+
+def run_prune(cmd, timeout=3600, check=True, env=None):
+    if cmd[0] != "sh":
+        return fake_run(cmd, timeout, check, env)
+    seen.append(subprocess.run(cmd, env=env, capture_output=True, text=True))
+    return seen[-1]
+
+
+upd.run = run_prune
+n.st.d["pending_self"] = "x"                  # the first start after replacing itself prunes
+wish = {"version": "v1.0.0"}
+n.p.label_files = n.p.files
+open(n.p.files[0], "w").write("services: {}\n")
+loop(n, 1)
+removed = [x for x in open(log_file).read().splitlines() if x.startswith("image rm")]
+assert seen[0].returncode == 0 and removed == ["image rm ghcr.io/voxarbor/node-tts:v0.9.0"], (seen, removed)
+print("L10 prune.sh of a node in a folder with a space removes the old images and keeps the current ones ok")
+
+# replace_self_never_pulls: the new image is here by its digest; a pull by tag would take whatever the registry has
+upd.run = lambda cmd, timeout=3600, check=True, env=None: (calls.append(" ".join(cmd)), subprocess.CompletedProcess(
+    cmd, 0, "ghcr.io/voxarbor/node-updater:v2.0.0\n", ""))[1]
+n.p.image, n.p.container = "ghcr.io/voxarbor/node-updater:v1.0.0", "abc"
+calls.clear()
+upd.Updater.replace_self(n)
+assert [c for c in calls if c.startswith("docker run ")][0].startswith("docker run -d --rm --pull never "), calls
+print("L10 replacing itself never pulls ok")
 print("UPDATER RELEASE OK")
