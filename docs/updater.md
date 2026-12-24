@@ -96,6 +96,8 @@ Cheap local checks: only this container's own compose project; manifest images o
    `up -d` the previous tag, report `ok: false` with the reason; that version is not retried until the
    coordinator asks for a different one or sends `now: true`. A roll back that does not bring the node up is tried
    again every 5 minutes (`.updater/prev/pending.json` stays until it does), newer releases are installed meanwhile.
+   When the files `.env` names now do not start the old version (a GPU file added without an `up`), the files the updater's
+   container was made with are tried, and stay in use until the next release.
 
 Self-replacement: a container cannot recreate itself through compose (the client dies with it), so the updater starts
 a one-shot `docker run --rm` of the *new* updater image with the socket, which runs `docker compose up -d --no-deps

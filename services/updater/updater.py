@@ -101,6 +101,7 @@ class Project:
     """Reads this container's compose labels: project name, working dir, compose files, env file. The node folder
     is mounted into the updater; host paths are made visible at the same absolute path (symlinks), so compose
     resolves ./Caddyfile etc. exactly as on the host."""
+    held = None  # compose files that did not start the node in a roll back: ran_files() instead
 
     def __init__(self):
         me = json.loads(run(["docker", "inspect", socket.gethostname()]).stdout)[0]
@@ -119,10 +120,15 @@ class Project:
                 os.makedirs(os.path.dirname(src), exist_ok=True)
                 os.symlink(dst, src)
 
+    def ran_files(self):
+        """the files this container was made with, without those gone from the node folder since (the first, the base,
+        always stays)"""
+        return self.label_files[:1] + [f for f in self.label_files[1:] if os.path.dirname(f) != self.wd or os.path.exists(f)]
+
     def reload_files(self):
         """self.files as the owner's own `docker compose` would take them now, not as they were when this container
-        was made: COMPOSE_FILE of .env; else the label's files without those gone from the node folder since (the first,
-        the base, always stays), with a compose.override.yaml put next to a lone compose.yaml"""
+        was made: COMPOSE_FILE of .env; else ran_files(), with a compose.override.yaml put next to a lone compose.yaml.
+        A list that failed in a roll back (held) is not used again before the next release (step)"""
         if not os.path.exists(self.env_file):
             raise RuntimeError(f"{self.env_file} is not visible to the updater: mount it (docs/updater.md) or set UPDATER_MODE=off")
         listed = (self.env_get("COMPOSE_FILE") or "").strip("\"'")
@@ -130,11 +136,12 @@ class Project:
             sep = (self.env_get("COMPOSE_PATH_SEPARATOR") or "").strip("\"'") or ":"
             files = [os.path.normpath(os.path.join(self.wd, f)) for f in listed.split(sep) if f]
         else:
-            files = self.label_files[:1] + [f for f in self.label_files[1:]
-                                            if os.path.dirname(f) != self.wd or os.path.exists(f)]
+            files = self.ran_files()
             override = os.path.join(self.wd, "compose.override.yaml")
             if files == [os.path.join(self.wd, "compose.yaml")] and os.path.exists(override):
                 files.append(override)
+        if files == self.held:
+            files = self.ran_files()
         for p in files:
             if not os.path.exists(p):
                 raise RuntimeError(f"{p} is not visible to the updater: mount it (docs/updater.md) or set UPDATER_MODE=off")
@@ -376,7 +383,7 @@ def effective_mode(d):
 
 # ---------------------------------------------------------------- the update ------------------------------------
 class Updater:
-    _recover_at = 0.0  # no roll back is tried again before this time
+    _recover_at = 0.0  # no roll back is tried again before this time.monotonic()
 
     def __init__(self):
         self.st = Status()
@@ -568,12 +575,20 @@ class Updater:
             self.p.set_tag(old["tag"])
         if (self.p.env_get("OPUS_MODELS_TAG") or None) != (old.get("opus_pin") or None):
             self.p.env_write("OPUS_MODELS_TAG", old.get("opus_pin") or None)
-        try:
-            self.up()
-        except Exception as exc2:  # noqa: BLE001
-            log("rollback up failed, again in 5 min:", exc2)
-            self._recover_at = time.time() + 300
+        # .env may name files the node never ran with (a GPU added without an `up`: the old version has no such images
+        # here): then the files it did run with
+        listed, ran = self.p.files, self.p.ran_files()
+        for files in [listed] if listed == ran else [listed, ran]:
+            try:
+                self.up(files)
+                break
+            except Exception as exc2:  # noqa: BLE001
+                log("rollback up failed with", ", ".join(files) + ":", exc2)
+        else:
+            self._recover_at = time.monotonic() + 300
             return
+        if files != listed:
+            self.p.held, self.p.files = listed, files
         self.gateway_sync()
         with contextlib.suppress(OSError):
             os.remove(os.path.join(prev, "pending.json"))
@@ -591,7 +606,7 @@ class Updater:
             log(f"dropped the leftover of the update {change[0]} -> {change[1]}: the node is on {self.p.tag()}")
             os.remove(os.path.join(prev, "pending.json"))
             return False
-        if time.time() < self._recover_at:
+        if time.monotonic() < self._recover_at:
             return False
         log(f"the update {change[0]} -> {change[1]} did not end: rolling back")
         self.roll_back(prev)
@@ -748,6 +763,10 @@ class Updater:
         if not self.wanted or self.wanted[0] != tag:
             self.drain_end()  # a drain begun for another version is not this one's
             self.wanted = (tag, time.time())
+        if self.p.held:  # a release goes with the files .env names, its images are pulled for them
+            self.p.held = None
+            self.p.reload_files()
+            self.pulled.clear()
         since = self.wanted[1]
         overdue = lambda: time.time() - since >= BUSY_MAX_S
         streams = busy_streams()
