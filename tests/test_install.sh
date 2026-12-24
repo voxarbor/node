@@ -95,7 +95,36 @@ grep -q "^COMPOSE_FILE=.*compose.gpu.yaml" "$T/node/.env" || fail "no GPU varian
 rm -f "$T/bin/nvidia-smi"
 echo "GPU driver older than 580: CPU variant with a reason; 596: GPU variant ok"
 
-# ---------- 1c. init-opus: a copy cut off half-way leaves no version, so the next run copies again ----------
+# ---------- 1c. a reinstall keeps what the owner set in .env and saves his compose.override.yaml ----------
+printf '#!/bin/sh\necho 8\n' > "$T/bin/nproc"; chmod +x "$T/bin/nproc"
+has() { grep -qx "$1" "$T/node2/.env" || fail "$2: no line $1 in .env: $(grep "^${1%%=*}=" "$T/node2/.env")"; }
+baks() { find "$T/node2" -name 'compose.override.yaml.bak-*' | wc -l | tr -d ' '; }
+again() { (cd "$T" && NODE_DIR="$T/node2" sh "$ROOT/install.sh" --coordinator https://c.invalid --join j_1 --gpu off "$@" 2>&1) || true; }
+again --services tts,stt,fetch --mode gentle >/dev/null
+for l in GATEWAY_PORT=127.0.0.1:8790 COMPOSE_PROFILES=fetch NODE_MODE=gentle TTS_CPUS=8 STT_THREADS=4 TTS_THREADS=2; do has "$l" "fresh install"; done
+# reinstall_keeps_port_profile_mode_and_cpus; the installer's own override is not saved
+sed -i -e 's/^GATEWAY_PORT=.*/GATEWAY_PORT=127.0.0.1:9000/' -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES="gen, fetch"  # render/' \
+  -e 's/^TTS_CPUS=.*/TTS_CPUS=3/' -e 's/^STT_CPUS=.*/STT_CPUS=64/' -e 's/^STT_THREADS=.*/STT_THREADS=6/' -e '/^DIARIZE_THREADS=/d' "$T/node2/.env"
+again --services tts,stt >/dev/null
+for l in GATEWAY_PORT=127.0.0.1:9000 COMPOSE_PROFILES=gen NODE_MODE=gentle TTS_CPUS=3 STT_THREADS=6 DIARIZE_THREADS=2; do has "$l" "reinstall"; done
+has STT_CPUS=8 "more cores than the machine has"
+[ "$(baks)" = 0 ] || fail "the installer's own override was saved as the owner's"
+# an_explicit_choice_wins: mode, port, fetch
+(export GATEWAY_PORT=9100; again --services tts,stt,fetch --mode normal >/dev/null)
+has GATEWAY_PORT=127.0.0.1:9100 "GATEWAY_PORT given"; has COMPOSE_PROFILES=fetch,gen "fetch chosen"
+grep -q '^NODE_MODE=' "$T/node2/.env" && fail "--mode normal did not win over gentle"
+again --light >/dev/null
+has TRANSLATE_CPUS=4 "--light"; has TRANSLATE_THREADS=4 "--light"; has TRANSLATE_MEM=4g "--light"
+# a_persons_override_is_saved
+printf 'services:\n  tts: { scale: 0, profiles: [off] }\n  gen: { mem_limit: 10g }\n' > "$T/node2/compose.override.yaml"
+out=$(again --services tts,stt,diarize)
+[ "$(baks)" = 1 ] && grep -q "mem_limit: 10g" "$T"/node2/compose.override.yaml.bak-* || fail "the owner's override was lost: $out"
+echo "$out" | grep -q "compose.override.yaml збережено" || fail "not a word about the saved override: $out"
+[ ! -e "$T/node2/compose.override.yaml" ] || fail "the owner's override is still in force"
+rm "$T/bin/nproc"
+echo "reinstall: port, profiles, mode, threads and cores kept, explicit choices win, the owner's override saved ok"
+
+# ---------- 1d. init-opus: a copy cut off half-way leaves no version, so the next run copies again ----------
 python3 - "$ROOT/compose.yaml" "$T/opus" > "$T/init-opus.sh" <<'EOF'
 import json, sys   # the command as the container's shell gets it ($$ is compose's $), its folders under a temporary one
 line = next(x for x in open(sys.argv[1]) if "/cache/opus-mt/.models-version" in x and "command:" in x)
