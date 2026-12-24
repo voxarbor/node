@@ -12,7 +12,7 @@ set -eu
 COORD="__COORDINATOR__"   # a coordinator serving this file may fill this in; otherwise pass --coordinator
 REPO="voxarbor/node"
 DIR="${NODE_DIR:-$HOME/voxarbor-node}"
-PORT="${GATEWAY_PORT:-8790}"
+PORT="${GATEWAY_PORT:-}"   # empty: 8790, or what the .env of an installed node says
 RELEASE="${NODE_RELEASE:-}"   # vX.Y.Z; empty = the newest release
 COSIGN="ghcr.io/sigstore/cosign/cosign:v3.1.4@sha256:0f06154836d2de34f887a5c273506d52ca43edaa1d9e53e6510fa78a48f69c2d"
 DOCKER_GPG_FPR="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"   # Docker's apt key, as published on docs.docker.com
@@ -39,11 +39,12 @@ usage() {
   --help                ця довідка
 
 Змінні: GATEWAY_PORT (8790), NODE_DIR (~/voxarbor-node), NODE_RELEASE (vX.Y.Z).
+Повторне встановлення зберігає з .env порт, режим, потоки, ядра й інші профілі, якщо їх не вказати знову.
 HELP
 }
 
 # ---------- 1. parameters ----------
-JOIN=""; NAME=""; WANT="tts,stt,diarize"; GPU_MODE="auto"; MODE="normal"; DRY=""; UNINSTALL=""; YES=""; LIGHT=""
+JOIN=""; NAME=""; WANT="tts,stt,diarize"; GPU_MODE="auto"; MODE=""; DRY=""; UNINSTALL=""; YES=""; LIGHT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --join) [ $# -ge 2 ] || die "--join: потрібен код"; JOIN="$2"; shift ;;
@@ -120,7 +121,7 @@ done
 case ",$WANT," in *",fetch,"*) FETCH=1; SERVICES="$SERVICES,fetch" ;; esac
 [ "$HEAVY" -gt 0 ] || [ -n "$LIGHT" ] || die "потрібен хоча б один із tts, stt, diarize: вузол лише з перекладом координатору не потрібен"
 case "$GPU_MODE" in auto|off) ;; *) die "--gpu: auto або off" ;; esac
-case "$MODE" in normal|gentle) ;; *) die "--mode: normal або gentle" ;; esac
+case "$MODE" in ""|normal|gentle) ;; *) die "--mode: normal або gentle" ;; esac
 COORD="${COORD%/}"
 case "$COORD" in
   https://?*) ;;
@@ -131,12 +132,12 @@ esac
 [ -n "$JOIN" ] || die "потрібен код приєднання: --join <код> (сайт координатора, «Мої вузли»)"
 case "$JOIN" in *[!A-Za-z0-9_-]*) die "код приєднання: лише літери, цифри, - і _" ;; esac
 NAME=$(printf '%s' "${NAME:-$(hostname 2>/dev/null || true)}" | tr -cd 'A-Za-z0-9._-' | cut -c1-40)
-case "$PORT" in ''|*[!0-9]*) die "GATEWAY_PORT: потрібне число" ;; esac
+case "$PORT" in *[!0-9]*) die "GATEWAY_PORT: потрібне число" ;; esac
 case "$RELEASE" in ''|v[0-9]*.[0-9]*.[0-9]*) ;; *) die "NODE_RELEASE: версія виду v0.16.0" ;; esac
 command -v curl >/dev/null 2>&1 || die "немає curl"
 command -v sha256sum >/dev/null 2>&1 || die "немає sha256sum"
 if [ -n "$DRY" ]; then
-  say "сухий прогін: координатор $COORD, вузол «$NAME», сервіси $SERVICES, відеокарта $GPU_MODE, режим $MODE, тека $DIR"
+  say "сухий прогін: координатор $COORD, вузол «$NAME», сервіси $SERVICES, відеокарта $GPU_MODE, режим ${MODE:-normal (або як у наявному .env)}, тека $DIR"
   exit 0
 fi
 
@@ -204,24 +205,35 @@ chmod 644 compose.yaml Caddyfile env.example SHA256SUMS manifest.json; [ -z "$GP
 
 # ---------- 5. .env: settings of this node (mode 600, the token never leaves this PC) ----------
 umask 077   # from here on files are private to this user: .env holds the node token (also while it is rewritten)
-if [ -f "$DIR/.env" ]; then cp "$DIR/.env" .env; else cp env.example .env; fi   # a copy: the node's .env changes at the end
+OLD=""   # a copy: the node's .env changes at the end
+if [ -f "$DIR/.env" ]; then cp "$DIR/.env" .env; OLD=1; else cp env.example .env; fi
 chmod 600 .env
 N=$(nproc 2>/dev/null || echo 4); half=$((N / 2)); [ "$half" -ge 2 ] || half=2; quarter=$((N / 4)); [ "$quarter" -ge 1 ] || quarter=1
 TOKEN=$(sed -n 's/^NODE_TOKEN=\([0-9a-f]\{32,\}\)$/\1/p' .env); [ -n "$TOKEN" ] || TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 setenv() {  # KEY VALUE: replace or add one line; .env.new is created 0600 (umask 077), then renamed over .env
   grep -v "^$1=" .env > .env.new || true; [ -z "$2" ] || printf '%s=%s\n' "$1" "$2" >> .env.new; mv .env.new .env
 }
-setenv NODE_TOKEN "$TOKEN";              setenv GATEWAY_PORT "127.0.0.1:$PORT"   # local only: the node dials out
+keepenv() {  # KEY VALUE: as setenv, but a value the installed node already has stays (its owner may have changed it)
+  if [ -z "$OLD" ] || ! grep -q "^$1=[^[:space:]#]" .env; then setenv "$1" "$2"; fi
+}
+setenv NODE_TOKEN "$TOKEN"
+if [ -n "$PORT" ]; then setenv GATEWAY_PORT "127.0.0.1:$PORT"; else keepenv GATEWAY_PORT 127.0.0.1:8790; fi   # local only: the node dials out
 setenv COORDINATOR_URL "$COORD";         setenv NODE_JOIN_CODE "$JOIN";          setenv NODE_NAME "$NAME"
 setenv VOXARBOR_NODE_TAG "$TAG";         setenv NODE_SERVICES "$SERVICES"
-setenv STT_THREADS "$half";  setenv TTS_THREADS "$quarter";  setenv TRANSLATE_THREADS "$quarter";  setenv DIARIZE_THREADS "$quarter"
-for s in STT TTS TRANSLATE DIARIZE; do setenv "${s}_CPUS" "$N"; done
+keepenv STT_THREADS "$half"; keepenv TTS_THREADS "$quarter"; keepenv TRANSLATE_THREADS "$quarter"; keepenv DIARIZE_THREADS "$quarter"
+for s in STT TTS TRANSLATE DIARIZE; do
+  keepenv "${s}_CPUS" "$N"
+  have=$(sed -n "s/^${s}_CPUS=\([0-9]*\).*/\1/p" .env | tail -n 1)
+  [ "${have:-0}" -le "$N" ] || setenv "${s}_CPUS" "$N"   # Docker does not start a service with more cores than there are
+done
 if [ -n "$LIGHT" ]; then   # a light node shares its machine: translation gets at most 4 threads / 4 cores / 4 GB
   t=4; [ "$N" -ge 4 ] || t=$N
   setenv TRANSLATE_THREADS "$t"; setenv TRANSLATE_CPUS "$t"; setenv TRANSLATE_MEM 4g
 fi
-setenv COMPOSE_PROFILES "${FETCH:+fetch}"
-setenv NODE_MODE "$([ "$MODE" = normal ] || echo "$MODE")"
+# only the word fetch is the installer's: other profiles (gen) stay
+others=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -n 1 | sed 's/[[:space:]]#.*//' | tr -d "\"' \t\r" | tr ',' '\n' | grep -vx -e fetch -e '' | paste -sd, -)
+setenv COMPOSE_PROFILES "${FETCH:+fetch${others:+,}}$others"
+if [ -z "$OLD" ] || [ -n "$MODE" ]; then setenv NODE_MODE "${MODE#normal}"; fi
 OFF_ALL=""; for s in $OFF; do OFF_ALL="$OFF_ALL $s"; [ "$s" != stt ] || OFF_ALL="$OFF_ALL init-stt"; done
 if [ -n "$OFF" ]; then   # unchosen services: scale 0 in compose.override.yaml, their images are not even pulled
   { echo "services:"; for s in $OFF_ALL; do echo "  $s: { scale: 0, profiles: [off] }"; done; } > compose.override.yaml
@@ -248,6 +260,13 @@ for ref in $($DOCKER compose config --images </dev/null | sort -u) \
 done
 
 # ---------- switch: the verified release and settings replace the node's files ----------
+# an update that did not end is not rolled back over the version installed now
+rm -f "$DIR/.updater/prev/pending.json" 2>/dev/null || $SUDO rm -f "$DIR/.updater/prev/pending.json" 2>/dev/null || true
+MINE="$DIR/compose.override.yaml"   # the installer's own one only switches services off; anything else in it is the owner's
+if [ -f "$MINE" ] && grep -qvxE 'services:|  (tts|stt|diarize|init-stt): \{ scale: 0, profiles: \[off\] \}' "$MINE"; then
+  BAK="$MINE.bak-$(date +%Y%m%d-%H%M%S)"; cp -p "$MINE" "$BAK"
+  say "ваш compose.override.yaml збережено як $BAK: потрібні рядки перенесіть назад і виконайте docker compose up -d"
+fi
 for f in $FILES SHA256SUMS SHA256SUMS.sigstore.json manifest.json manifest.json.sigstore.json .env; do mv -f "$f" "$DIR/$f"; done
 if [ -f compose.override.yaml ]; then mv -f compose.override.yaml "$DIR/"; else rm -f "$DIR/compose.override.yaml"; fi
 cd "$DIR" && rm -rf "$STAGE"; trap - EXIT

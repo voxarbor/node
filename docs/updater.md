@@ -94,7 +94,11 @@ Cheap local checks: only this container's own compose project; manifest images o
    connector connected (when `COORDINATOR_URL` is set).
 8. Success: `./prune.sh`, then the updater replaces itself (step below). Failure: restore `.updater/prev/`,
    `up -d` the previous tag, report `ok: false` with the reason; that version is not retried until the
-   coordinator asks for a different one or sends `now: true`.
+   coordinator asks for a different one or sends `now: true`. A roll back that does not bring the node up is tried
+   again every 5 minutes (`.updater/prev/pending.json` stays until it does), newer releases are installed meanwhile.
+   When the files `.env` names now do not start the old version (a GPU file added without an `up`), the files the updater's
+   container was made with are tried, and stay in use until the next release.
+   While a roll back is stuck, the failed version put on by hand is rolled back too: `sh install.sh` clears that first.
 
 Self-replacement: a container cannot recreate itself through compose (the client dies with it), so the updater starts
 a one-shot `docker run --rm` of the *new* updater image with the socket, which runs `docker compose up -d --no-deps
@@ -102,7 +106,11 @@ updater` and exits.
 
 How the updater runs compose like the owner does: it reads its own container labels
 (`com.docker.compose.project`, `…project.working_dir`, `…project.config_files`, `…project.environment_file`) through
-the socket and reuses them. The node folder is mounted at the same absolute path inside the updater, so relative
+the socket and reuses them. The compose files are looked up again on every turn (15 s): `COMPOSE_FILE` in `.env` is taken
+as it is; without it, the label's files, minus those deleted from the node folder since, plus a `compose.override.yaml`
+that appeared next to a lone `compose.yaml`. A listed file that is not there is reported as `error` and nothing is updated
+until it is fixed. A `COMPOSE_FILE` in `.env` wins over `-f` files given by hand (one with a `$` variable in it is not
+used). The node folder is mounted at the same absolute path inside the updater, so relative
 paths (`./Caddyfile`) resolve the same way. Works on Linux, WSL and Docker Desktop.
 
 The updater also removes `NODE_JOIN_CODE` from `.env` once the connector is enrolled and connected.
@@ -157,7 +165,7 @@ files on the node: old `update.sh` keeps working). From then on nodes update the
 
 ## Custom layouts
 
-The updater reuses the compose labels of its own container. Every file there (compose files, env file) must be
+The updater reuses the compose labels of its own container (`COMPOSE_FILE` in `.env` goes first). Every file there (compose files, env file) must be
 visible inside it: the node folder is mounted (`.:/node`); files elsewhere (an override, an env file in another
 folder) need an extra bind mount at the same path in the override file, or `UPDATER_MODE=off`.
 

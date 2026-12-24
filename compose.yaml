@@ -189,13 +189,14 @@ services:
   # One-off: copies the Opus-MT models into the translate volume, only on install or when OPUS_MODELS_TAG changes:
   #   docker compose --profile init run --rm init-opus     (the installer / update.sh decide: docs/gateway.md)
   # The volume remembers the copied version in opus-mt/.models-version (translate /health: opus_models_version);
+  # it is removed before the copy: one cut off half-way (a full disk) must not pass for the old version;
   # the image itself is then not needed on the node (prune.sh removes it).
   init-opus:
     profiles: ["init"]
     image: ${REGISTRY:-ghcr.io/voxarbor}/node-models-opus:${OPUS_MODELS_TAG:-4}
     environment:
       OPUS_MODELS_TAG: ${OPUS_MODELS_TAG:-4}
-    command: ["sh", "-c", "v=$$(cat /cache/opus-mt/.models-version 2>/dev/null); if [ \"$$v\" = \"$$OPUS_MODELS_TAG\" ]; then echo \"opus models $$v present\"; else mkdir -p /cache/opus-mt && cp -r /models/opus-mt/. /cache/opus-mt/ && touch /cache/opus-mt/.complete && echo \"$$OPUS_MODELS_TAG\" > /cache/opus-mt/.models-version && chown -R 65534:65534 /cache/opus-mt && echo \"opus models $$OPUS_MODELS_TAG installed\"; fi"]
+    command: ["sh", "-c", "v=$$(cat /cache/opus-mt/.models-version 2>/dev/null); if [ \"$$v\" = \"$$OPUS_MODELS_TAG\" ]; then echo \"opus models $$v present\"; else mkdir -p /cache/opus-mt && rm -f /cache/opus-mt/.models-version && cp -r /models/opus-mt/. /cache/opus-mt/ && touch /cache/opus-mt/.complete && echo \"$$OPUS_MODELS_TAG\" > /cache/opus-mt/.models-version && chown -R 65534:65534 /cache/opus-mt && echo \"opus models $$OPUS_MODELS_TAG installed\"; fi"]
     volumes:
       - translate-cache:/cache
     restart: "no"

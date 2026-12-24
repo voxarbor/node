@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+scratch = tempfile.TemporaryDirectory()        # every folder below goes with it
+tempfile.tempdir = scratch.name
 UPD = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "services", "updater",
                                                           "updater.py")
 spec = importlib.util.spec_from_file_location("updater", UPD)
@@ -216,6 +218,7 @@ for n in ("compose.yaml", "Caddyfile"):
 p2 = object.__new__(upd.Project)
 p2.name, p2.wd, p2.env_file = "voxarbor-node", wd2, env2
 p2.own = lambda path: None
+p2.files = p2.label_files = [os.path.join(wd2, "compose.yaml")]
 u2 = object.__new__(upd.Updater)
 u2.p, u2.cache = p2, cache2
 u2.st = type("S", (), {"set": lambda self, **kw: None, "d": {}})()
@@ -242,4 +245,323 @@ assert "VOXARBOR_NODE_TAG=v1.0.0" in e and "OPUS_MODELS_TAG=2" in e, e
 assert open(os.path.join(wd2, "compose.yaml")).read() == "old compose.yaml"
 assert u3.recover_interrupted() is False                  # done once
 print("#9 interrupted update rolled back at the next start (tag, files, opus pin) ok")
+
+
+# ---------- 24.12 L1, L9: a roll back that did not bring the node up is tried again ----------
+class Stop(BaseException):
+    """ends loop() from the fake sleep"""
+
+
+def node(tag="v1.0.0"):
+    """a node folder on `tag` with v2.0.0 and v3.0.0 in the cache; up() and healthy() are the test's"""
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, ".env"), "w").write(f"VOXARBOR_NODE_TAG={tag}\n")
+    open(os.path.join(d, "compose.yaml"), "w").write("compose " + tag)
+    for t in ("v2.0.0", "v3.0.0"):
+        os.makedirs(os.path.join(d, ".updater", t))
+        open(os.path.join(d, ".updater", t, "compose.yaml"), "w").write("compose " + t)
+    q = object.__new__(upd.Project)
+    q.name, q.wd, q.env_file, q.own = "voxarbor-node", d, os.path.join(d, ".env"), lambda path: None
+    q.files = q.label_files = [os.path.join(d, "compose.yaml")]
+    n = object.__new__(upd.Updater)
+    n.p, n.cache, n.st = q, os.path.join(d, ".updater"), upd.Status()
+    n.st.d.update(last_update=None, failed={}, pending_self=None)
+    n.prepared = {t: {"files": {"compose.yaml": ""}} for t in ("v2.0.0", "v3.0.0")}
+    n.pulled, n.drain_since, n.render_since, n.wanted, n.idle_since = {"v2.0.0", "v3.0.0"}, None, None, None, None
+    n.gw_down, n.gw_healed = None, 0.0
+    n.opus_needed, n.gateway_sync, n.repair = (lambda m: False), (lambda only_when_quiet=False: False), (lambda cur: None)
+    n.replace_self, n.retired_cleanup, n.join_code_cleanup, n.gateway_watch = (lambda: None,) * 4
+    n.ups, n.up_files = [], []
+
+    def up(files=None):
+        n.ups.append(q.tag())
+        n.up_files.append([os.path.basename(f) for f in files or q.files])
+        if q.tag() in n.broken:
+            raise RuntimeError("the docker daemon does not answer")
+    n.up, n.broken, n.healthy = up, set(), lambda t: (False, "broken release")
+    n.pending = os.path.join(n.cache, "prev", "pending.json")
+    n.compose = lambda: open(os.path.join(d, "compose.yaml")).read()
+    return n
+
+
+upd.CTL = tempfile.mkdtemp()
+upd.HEALTH_MIN = 0                            # a release that does not get healthy fails at once
+upd.desired = lambda: dict(wish)
+upd.effective_mode = lambda d: "auto"
+upd.busy_streams, upd.tts_idle, upd.gen_busy = (lambda: 0), (lambda: True), (lambda: (False, False))
+
+
+def loop(n, turns):
+    """`turns` turns of the main loop; returns the pauses of its sleeps"""
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        if slept.count(15) == turns:
+            raise Stop
+    real, upd.time.sleep = upd.time.sleep, sleep
+    try:
+        n.loop()
+    except Stop:
+        pass
+    finally:
+        upd.time.sleep = real
+    return slept
+
+
+# a_rollback_whose_up_fails_keeps_pending_and_is_retried, a_retry_does_not_change_last_update_or_seq
+wish = {"version": "v2.0.0"}
+n = node()
+n.broken = {"v1.0.0"}
+n.apply("v2.0.0", n.prepared["v2.0.0"])
+assert n.ups == ["v2.0.0", "v1.0.0"] and os.path.exists(n.pending), (n.ups, "pending.json gone: nobody starts the node again")
+assert n.st.d["state"] == "rolled_back" and "v2.0.0" in n.st.d["failed"], n.st.d
+loop(n, 1)
+assert len(n.ups) == 2 and n._recover_at > upd.time.monotonic() + 290, "tried again at once, not after 5 min"
+last, seq = dict(n.st.d["last_update"]), n.st.d["seq"]
+n._recover_at = 0.0                           # 5 min later, still broken
+loop(n, 1)
+assert n.ups[2:] == ["v1.0.0"] and os.path.exists(n.pending), n.ups
+n._recover_at, n.broken = 0.0, set()          # and 5 min later Docker works
+loop(n, 2)
+assert n.ups[3:] == ["v1.0.0"] and not os.path.exists(n.pending), n.ups
+assert (n.st.d["last_update"], n.st.d["seq"]) == (last, seq), (n.st.d, last, seq)
+print("L1 a roll back that did not start the node is tried again every 5 min, told once ok")
+
+# a_newer_release_goes_on_while_the_rollback_is_stuck: its backup is still the old version
+n = node()
+n.broken = {"v1.0.0"}
+n.apply("v2.0.0", n.prepared["v2.0.0"])
+wish = {"version": "v3.0.0"}
+n.healthy = lambda t: (True, None)
+real_deadline, upd.HEALTH_MIN = upd.HEALTH_MIN, 10
+clock = [upd.time.time()]
+real_time, upd.time.time = upd.time.time, lambda: clock.__setitem__(0, clock[0] + 20) or clock[0]
+try:
+    loop(n, 2)                                # drains, then installs
+finally:
+    upd.time.time, upd.HEALTH_MIN = real_time, real_deadline
+assert n.p.tag() == "v3.0.0" and n.compose() == "compose v3.0.0" and not os.path.exists(n.pending), (n.p.tag(), n.ups)
+assert upd.read_json(os.path.join(n.cache, "prev", "tag.json"))["tag"] == "v1.0.0"
+assert open(os.path.join(n.cache, "prev", "compose.yaml")).read() == "compose v1.0.0"
+assert n.st.d["last_update"]["ok"] is True, n.st.d
+print("L1 a stuck roll back does not hold a newer release, the backup stays the old version ok")
+
+# a_restore_error_is_retried: a full disk during the roll back must not leave the node idle on the new tag
+wish = {"version": "v2.0.0"}
+n = node()
+copy2, full = upd.shutil.copy2, [True]
+
+
+def copy2_full(src, dst, **kw):
+    if full[0] and os.path.dirname(src).endswith("prev"):
+        raise OSError(28, "No space left on device")
+    return copy2(src, dst, **kw)
+
+
+upd.shutil.copy2 = copy2_full
+try:
+    loop(n, 2)                                # drains; installs, fails, cannot roll back
+    assert n.p.tag() == "v2.0.0" and "v2.0.0" in n.st.d["failed"], (n.p.tag(), n.st.d)
+    loop(n, 1)
+    assert n.st.d["state"] == "error" and os.path.exists(n.pending), n.st.d
+    full[0] = False
+    loop(n, 1)
+finally:
+    upd.shutil.copy2 = copy2
+assert n.p.tag() == "v1.0.0" and n.compose() == "compose v1.0.0" and not os.path.exists(n.pending), n.p.tag()
+assert n.ups[-1] == "v1.0.0" and n.st.d["state"] == "rolled_back", (n.ups, n.st.d)
+assert n.st.d["last_update"]["error"].startswith("not healthy"), n.st.d
+print("L1 a roll back stopped by a full disk is tried again and ends on the old version ok")
+
+# no prune before the roll back: .env names the new release then, the old images would go
+n = node("v2.0.0")
+os.makedirs(os.path.dirname(n.pending))
+upd.write_json(n.pending, {"from": "v1.0.0", "to": "v2.0.0"})
+upd.write_json(os.path.join(n.cache, "prev", "tag.json"), {"tag": "v1.0.0"})
+n.st.d["pending_self"] = "x"
+calls.clear()
+wish = {"version": "v1.0.0"}
+loop(n, 1)
+assert n.p.tag() == "v1.0.0" and not [c for c in calls if "prune.sh" in c], calls
+print("L1 no prune while an update waits for its roll back ok")
+
+# a_hand_installed_version_drops_the_leftover_pending
+n = node("v3.0.0")
+os.makedirs(os.path.dirname(n.pending))
+upd.write_json(n.pending, {"from": "v1.0.0", "to": "v2.0.0"})
+upd.write_json(os.path.join(n.cache, "prev", "tag.json"), {"tag": "v1.0.0"})
+assert n.recover_interrupted() is False
+assert n.p.tag() == "v3.0.0" and not n.ups and not os.path.exists(n.pending), (n.p.tag(), n.ups)
+print("L9 a version installed by hand is not rolled back by a leftover of an older update ok")
+
+# ---------- 24.12 L2: the compose files are those of the node now, not of the day the updater's container was made ----------
+def names(n):
+    n.p.reload_files()
+    return [os.path.relpath(f, n.p.wd) for f in n.p.files]
+
+
+def put(n, *files, env=""):
+    for f in files:
+        open(os.path.join(n.p.wd, f), "w").write("services: {}\n")
+    open(n.p.env_file, "w").write("VOXARBOR_NODE_TAG=v1.0.0\n" + env)
+
+
+# gpu_file_from_env_wins (quotes, ./, an inline comment and another separator as compose reads them)
+n = node()
+for line in ("COMPOSE_FILE=compose.yaml:compose.gpu.yaml", "COMPOSE_FILE='./compose.yaml:compose.gpu.yaml'  # GPU",
+             'COMPOSE_PATH_SEPARATOR=";"\nCOMPOSE_FILE="compose.yaml;compose.gpu.yaml"',
+             f"COMPOSE_FILE={n.p.wd}/compose.yaml:{n.p.wd}/compose.gpu.yaml"):
+    n.p.files = n.p.label_files
+    put(n, "compose.gpu.yaml", "compose.override.yaml", env=line + "\n")
+    assert names(n) == ["compose.yaml", "compose.gpu.yaml"], (line, n.p.files)
+# explicit_files_without_COMPOSE_FILE_are_kept, one outside the node folder too
+other = os.path.join(tempfile.mkdtemp(), "mine.yaml")
+open(other, "w").write("services: {}\n")
+n = node()
+n.p.label_files = [os.path.join(n.p.wd, f) for f in ("compose.yaml", "compose.gpu.yaml")] + [other]
+put(n, "compose.gpu.yaml", "compose.override.yaml")
+n.p.reload_files()
+assert n.p.files == n.p.label_files, n.p.files
+# a_deleted_override_is_dropped_and_a_new_one_picked_up
+n = node()
+n.p.label_files = [os.path.join(n.p.wd, f) for f in ("compose.yaml", "compose.override.yaml")]
+assert names(n) == ["compose.yaml"]
+put(n, "compose.override.yaml")
+assert names(n) == ["compose.yaml", "compose.override.yaml"]
+n.p.label_files = n.p.label_files[:1]
+assert names(n) == ["compose.yaml", "compose.override.yaml"]
+# the base file is never dropped: compose with only the rest would recreate the node without its volumes
+n.p.label_files = [os.path.join(n.p.wd, f) for f in ("compose.yaml", "compose.override.yaml")]
+os.remove(os.path.join(n.p.wd, "compose.yaml"))
+try:
+    raise AssertionError(names(n))
+except RuntimeError as e:
+    assert "compose.yaml is not visible" in str(e)
+# a_missing_COMPOSE_FILE_entry_is_an_error_not_an_exit; mended, the node goes on, and the new file's images are pulled
+wish = {"version": "v2.0.0"}
+n = node()
+put(n, env="COMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+assert loop(n, 1) == [60, 15] and n.st.d["state"] == "error" and "compose.gpu.yaml" in n.st.d["error"], n.st.d
+put(n, "compose.gpu.yaml", env="COMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+pulled = []
+n.pull = lambda tag, man, may_run: pulled.append([os.path.basename(f) for f in n.p.files]) or True
+loop(n, 1)
+assert pulled == [["compose.yaml", "compose.gpu.yaml"]] and n.st.d["state"] == "draining", (pulled, n.st.d)
+print("L2 compose files: .env first, else the label's that still exist; a missing one is an error, not an exit ok")
+
+# ---------- 24.12 L10: a node folder with a space; replacing itself never pulls ----------
+# prune_with_a_space_keeps_current_images: the real prune.sh, called as the updater does, with a fake docker
+root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+n = node()
+spaced = os.path.join(n.p.wd, "my node's folder")
+os.makedirs(os.path.join(spaced, "bin"))
+upd.shutil.copy(os.path.join(root, "prune.sh"), spaced)
+log_file = os.path.join(spaced, "docker.log")
+open(log_file, "w").close()
+open(os.path.join(spaced, "bin", "docker"), "w").write("""#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in
+  compose*"config --images") [ "$4" = --project-directory ] && [ "$5" = "$WANT" ] || exit 1
+                             echo ghcr.io/voxarbor/node-tts:v1.0.0 ;;
+  "images --format"*) echo ghcr.io/voxarbor/node-tts:v1.0.0; echo ghcr.io/voxarbor/node-tts:v0.9.0 ;;
+esac
+""")
+os.chmod(os.path.join(spaced, "bin", "docker"), 0o755)
+n.p.wd, n.p.env_file, n.p.files = spaced, os.path.join(spaced, ".env"), [os.path.join(spaced, "compose.yaml")]
+open(n.p.env_file, "w").write("VOXARBOR_NODE_TAG=v1.0.0\n")
+os.environ.update(PATH=os.path.join(spaced, "bin") + ":" + os.environ["PATH"], LOG=log_file, WANT=spaced)
+fake_run, seen = upd.run, []
+
+
+def run_prune(cmd, timeout=3600, check=True, env=None):
+    if cmd[0] != "sh":
+        return fake_run(cmd, timeout, check, env)
+    seen.append(subprocess.run(cmd, env=env, capture_output=True, text=True))
+    return seen[-1]
+
+
+upd.run = run_prune
+n.st.d["pending_self"] = "x"                  # the first start after replacing itself prunes
+wish = {"version": "v1.0.0"}
+n.p.label_files = n.p.files
+open(n.p.files[0], "w").write("services: {}\n")
+loop(n, 1)
+removed = [x for x in open(log_file).read().splitlines() if x.startswith("image rm")]
+assert seen[0].returncode == 0 and removed == ["image rm ghcr.io/voxarbor/node-tts:v0.9.0"], (seen, removed)
+print("L10 prune.sh of a node in a folder with a space removes the old images and keeps the current ones ok")
+
+# replace_self_never_pulls: the new image is here by its digest; a pull by tag would take whatever the registry has
+upd.run = lambda cmd, timeout=3600, check=True, env=None: (calls.append(" ".join(cmd)), subprocess.CompletedProcess(
+    cmd, 0, "ghcr.io/voxarbor/node-updater:v2.0.0\n", ""))[1]
+n.p.image, n.p.container = "ghcr.io/voxarbor/node-updater:v1.0.0", "abc"
+calls.clear()
+upd.Updater.replace_self(n)
+assert [c for c in calls if c.startswith("docker run ")][0].startswith("docker run -d --rm --pull never "), calls
+print("L10 replacing itself never pulls ok")
+
+# ---------- 24.12 M1: a roll back with files the node never ran with falls back to those it did ----------
+# a_failed_update_with_a_new_gpu_file_rolls_back_to_the_files_the_node_ran_with
+CPU, GPU = ["compose.yaml"], ["compose.yaml", "compose.gpu.yaml"]
+wish = {"version": "v2.0.0"}
+n = node()
+put(n, "compose.gpu.yaml", env="COMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+plain_up = n.up
+
+
+def up_gpu(files=None):
+    plain_up(files)
+    if n.up_files[-1] == GPU and n.p.tag() == "v1.0.0":
+        raise RuntimeError("No such image: node-tts-cuda:v1.0.0")
+
+
+n.up, pulled = up_gpu, []
+n.pull = lambda tag, man, may_run: pulled.append((tag, [os.path.basename(f) for f in n.p.files])) or True
+loop(n, 2)                                    # drains, installs, fails
+assert list(zip(n.ups, n.up_files)) == [("v2.0.0", GPU), ("v1.0.0", GPU), ("v1.0.0", CPU)], (n.ups, n.up_files)
+assert not os.path.exists(n.pending) and n.st.d["state"] == "rolled_back", n.st.d
+seen_files = []
+n.gateway_watch = lambda: seen_files.append(names(n))
+loop(n, 1)                                    # the node stays on what works: no other `up`, the gateway's heal uses it too
+assert seen_files == [CPU] and len(n.ups) == 3, (seen_files, n.ups)
+wish = {"version": "v3.0.0"}                  # the next release is pulled and installed with the files of .env again
+n.healthy = lambda t: (True, None)
+real_deadline, upd.HEALTH_MIN = upd.HEALTH_MIN, 10
+clock = [upd.time.time()]
+real_time, upd.time.time = upd.time.time, lambda: clock.__setitem__(0, clock[0] + 20) or clock[0]
+try:
+    loop(n, 2)
+finally:
+    upd.time.time, upd.HEALTH_MIN = real_time, real_deadline
+assert pulled[-1] == ("v3.0.0", GPU) and (n.ups[-1], n.up_files[-1]) == ("v3.0.0", GPU), (pulled, n.ups, n.up_files)
+# both lists fail: the roll back stays pending
+wish = {"version": "v2.0.0"}
+n = node()
+put(n, "compose.gpu.yaml", env="COMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+n.p.reload_files()
+n.broken = {"v1.0.0"}
+n.apply("v2.0.0", n.prepared["v2.0.0"])
+assert n.up_files == [GPU, GPU, CPU] and os.path.exists(n.pending) and not n.p.held, (n.up_files, n.p.held)
+print("M1 a GPU file added to .env does not keep the roll back from starting the node ok")
+
+# the last line of a key counts, as for compose; a COMPOSE_FILE with a variable is compose's to expand: the label's files
+n = node()
+put(n, "compose.gpu.yaml", env="COMPOSE_FILE=gone.yaml\nCOMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+assert names(n) == GPU and n.p.env_get("COMPOSE_FILE") == "compose.yaml:compose.gpu.yaml"
+put(n, env="COMPOSE_FILE=compose.yaml:${EXTRA}\n")
+assert names(n) == CPU
+print("L-a, L-b .env: the last line counts, a COMPOSE_FILE with a variable leaves the label's files ok")
+
+# the wall clock set back an hour does not hold the next roll back
+n = node()
+n.broken = {"v1.0.0"}
+n.apply("v2.0.0", n.prepared["v2.0.0"])
+n.broken = set()
+real_time, real_mono = upd.time.time, upd.time.monotonic
+upd.time.time, upd.time.monotonic = (lambda: real_time() - 3600), (lambda: real_mono() + 301)
+try:
+    assert n.recover_interrupted() is True and not os.path.exists(n.pending)
+finally:
+    upd.time.time, upd.time.monotonic = real_time, real_mono
+print("L-d the 5 minutes do not depend on the wall clock ok")
 print("UPDATER RELEASE OK")

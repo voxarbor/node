@@ -3,6 +3,7 @@
 #  - .github/changed.sh sees a service change in an earlier commit of a multi-commit push (HEAD~1 alone missed it)
 #  - Dockerfiles fetch sherpa models from our release copy
 #  - .github/release_manifest.py refuses a release whose v<tag> image is not the build of the tagged commit
+#  - every action of the workflows is pinned by its commit (a moved tag would run in the job that signs releases)
 #  - the default image tags in compose.yaml, compose.gpu.yaml, .env.example follow VERSION
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,6 +41,10 @@ echo "release_manifest: refuses a v-tag that is not the commit's build ok"
 # ---------- model files come from our own releases (upstream replaced the sherpa embedding in place, 2026-12-07) ----------
 grep -n 'k2-fsa/sherpa-onnx/releases/download' "$ROOT"/services/*/Dockerfile && fail "a Dockerfile fetches a model from an upstream release"
 echo "Dockerfiles: models from voxarbor/node releases ok"
+# ---------- every uses: is a commit, not a tag that its owner can move ----------
+uses=$(grep -hE '^[ -]*uses:' "$ROOT"/.github/workflows/*.yml) || fail "no uses: found in the workflows"
+bad=$(echo "$uses" | grep -vE 'uses: [A-Za-z0-9._/-]+@[0-9a-f]{40} +# v[0-9.]+$') && fail "actions not pinned by commit: $bad"
+echo "workflows: actions pinned by commit ok"
 # ---------- the default image tags (nodes without VOXARBOR_NODE_TAG in .env) are the release in VERSION ----------
 want="v$(cat "$ROOT/VERSION")"
 for f in compose.yaml compose.gpu.yaml .env.example; do

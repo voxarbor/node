@@ -8,8 +8,8 @@ set -eu
 cd "$(dirname "$0")"
 DOCKER="${DOCKER:-docker}"
 DRY=""; [ "${1:-}" = "--dry-run" ] && DRY=1
-COMPOSE="${COMPOSE:-$DOCKER compose --env-file .env}"  # override for a custom layout
-used=$($COMPOSE config --images 2>/dev/null | sort -u)
+COMPOSE="${COMPOSE:-$DOCKER compose --env-file .env}"  # override for a custom layout; a shell line, paths with spaces quoted
+used=$(eval "$COMPOSE config --images" 2>/dev/null | sort -u)
 [ -n "$used" ] || { echo "ПОМИЛКА: docker compose config не віддав образів, нічого не видаляю" >&2; exit 1; }
 before=$(df -B1 --output=used /var/lib/docker 2>/dev/null | tail -1 || echo 0)
 n=0
