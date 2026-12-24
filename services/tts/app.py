@@ -158,9 +158,10 @@ def _kill(pool) -> None:
 
 async def _shutdown(pool) -> None:
     """Stops an idle worker, off the event loop: the API stays responsive meanwhile. One still on a call whose client
-    left gets a minute more: a hung one would hold the reaper for ever."""
+    left gets a minute more: a hung one would hold the reaper for ever. StyleTTS2 downloads its weights (767 MB) in
+    the worker, and one ended before the end starts from zero: 30 minutes."""
     try:
-        await asyncio.wait_for(asyncio.to_thread(pool.shutdown), 60)
+        await asyncio.wait_for(asyncio.to_thread(pool.shutdown), 1800 if "styletts2" in worker.ENGINES else 60)
     except asyncio.TimeoutError:
         _kill(pool)
 
@@ -191,7 +192,7 @@ async def _reaper() -> None:
             async with ln.lock:
                 if not ln.pool or ln.busy or time.monotonic() - ln.last_used <= IDLE_TTL:
                     continue
-                pool, ln.pool = ln.pool, None
+                pool, ln.pool, ln.calls = ln.pool, None, []  # its calls are not the next worker's
             await _shutdown(pool)
 
 

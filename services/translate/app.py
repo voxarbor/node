@@ -79,6 +79,7 @@ async def _reaper() -> None:
             if not _pool or _busy or time.monotonic() - _last_used <= IDLE_TTL:
                 continue
             pool, _pool = _pool, None
+            _calls.clear()  # not the next worker's
         await _shutdown(pool)
 
 

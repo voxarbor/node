@@ -148,6 +148,23 @@ async def a_slow_load_whose_client_left_finishes(service):
     assert await run(os.getpid) == pid, "the worker was replaced: the model loads from the start again"
 
 
+async def a_hung_process_that_cannot_be_killed_does_not_cost_the_next_worker(service):   # stuck in a driver
+    app, run, pool, busy, limit = service_of(service)
+    tried = []
+    kill, app._kill, app.IDLE_TTL = app._kill, tried.append, 0.5
+    await run(len, "abc")
+    hung = list(pool()._processes.values())[0]
+    assert await outcome(run(time.sleep, 600, request=Gone(0))) == 499
+    assert await until(lambda: tried) and pool() is None
+    app._kill, app.IDLE_TTL = kill, 600
+    limit(5)   # 1 s here
+    pid = await run(os.getpid)
+    await REAL_SLEEP(3)
+    again = await outcome(run(os.getpid))
+    hung.kill()   # it would outlive the test
+    assert again == pid, "the old call's age was counted against the new worker"
+
+
 async def the_fireredtts3_lane_has_no_cap(service):
     app, *_ = service_of(service)
     app.FIRERED.init, lane = time.time, app.FIRERED
@@ -158,7 +175,8 @@ async def the_fireredtts3_lane_has_no_cap(service):
 
 
 ALL = [an_abandoned_hung_call_does_not_stop_the_reaper, a_hung_call_without_a_client_is_ended_after_the_cap,
-       a_slow_queue_is_not_killed, a_slow_load_whose_client_left_finishes]
+       a_slow_queue_is_not_killed, a_slow_load_whose_client_left_finishes,
+       a_hung_process_that_cannot_be_killed_does_not_cost_the_next_worker]
 HANGS = {"tts": [the_fireredtts3_lane_has_no_cap] + ALL, "translate": ALL,
          "diarize": [diarize_answers_again_after_four_hung_calls] + ALL[1:3]}   # it does not watch its client
 

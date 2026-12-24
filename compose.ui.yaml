@@ -6,6 +6,4 @@ services:
     environment:
       ENABLE_UI: "true"
       TTS_UI_PASSWORD: ${TTS_UI_PASSWORD:?set TTS_UI_PASSWORD in .env}
-      # true only behind a reverse proxy: failed logins are then counted per X-Forwarded-For address, else per peer
-      TTS_UI_BEHIND_PROXY: ${TTS_UI_BEHIND_PROXY:-false}
     ports: ["${UI_PORT:-8774}:8001"]

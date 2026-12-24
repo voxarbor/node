@@ -74,6 +74,8 @@ services:
     environment:
       <<: *env
       ENABLE_UI: "false"   # compose.ui.yaml turns the web UI on
+      # here, not in compose.ui.yaml: the updater replaces this file alone
+      TTS_UI_BEHIND_PROXY: ${TTS_UI_BEHIND_PROXY:-false}
       IDLE_TTL: "120"
       TORCH_THREADS: ${TTS_THREADS:-2}
       TTS_DEFAULT_ENGINE: holos
