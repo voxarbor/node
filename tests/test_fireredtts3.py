@@ -166,6 +166,22 @@ short = open(wav, "rb").read()[:44100 * 2]   # 1 s
 r = api.put("/v1/voices/custom/fr1", headers=H, json=dict(voice, ref_audio=base64.b64encode(short).decode(),
                                                           sha256=hashlib.sha256(short).hexdigest()))
 assert r.status_code == 422 and "short" in r.text, r.text
+
+
+def ref_audio_manifest_is_refused():  # ffmpeg opens nothing but the upload (audit 2026-12-24)
+    secret = os.path.join(root, "secret.m4a")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=200:d=6", secret], check=True)
+    mpd = f"""<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT6S" minBufferTime="PT1S"
+ profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="audio/mp4">
+<Representation id="a" bandwidth="64000" codecs="mp4a.40.2"><BaseURL>{secret}</BaseURL></Representation>
+</AdaptationSet></Period></MPD>""".encode()
+    r = api.put("/v1/voices/custom/fr1", headers=H, json=dict(voice, ref_audio=base64.b64encode(mpd).decode(),
+                                                              sha256=hashlib.sha256(mpd).hexdigest()))
+    assert r.status_code == 422 and "not a readable audio file" in r.text and "ref-" not in r.text, r.text
+
+
+ref_audio_manifest_is_refused()
 r = api.put("/v1/voices/custom/fr1", headers=H, json=voice)
 assert r.status_code == 200 and r.json()["status"] == "created", r.text
 rec = json.load(open(os.path.join(worker.CUSTOM_DIR, "fr1.json")))

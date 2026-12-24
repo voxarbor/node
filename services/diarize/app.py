@@ -40,6 +40,10 @@ WORK = os.environ.get("DIARIZE_WORK", "/tmp/diarize")
 # ffmpeg at most DECODE_TIMEOUT s, one decode at a time, and the slot is taken before the upload is copied
 MAX_AUDIO_S = float(os.environ.get("DIARIZE_MAX_AUDIO_S", str(4 * 3600)))
 DECODE_TIMEOUT = float(os.environ.get("DIARIZE_DECODE_TIMEOUT", "900"))
+# a stranger's file: ffmpeg may open nothing but it (a playlist or a DASH manifest names other files and URLs)
+INPUT_ONLY = ("-protocol_whitelist", "file,pipe", "-format_whitelist",
+              "mov,matroska,ogg,wav,w64,mp3,flac,aac,asf,avi,flv,mpegts,mpeg,aiff,caf,amr,ac3,eac3,dts,au,wv,ape,tta,"
+              "mpc,mpc8")
 _decode_one = asyncio.Semaphore(1)
 _admitted = 0
 
@@ -144,15 +148,19 @@ async def _decode(upload: UploadFile) -> tuple[str, float]:
                     raise HTTPException(413, "file larger than 1 GB")
                 f.write(chunk)
         async with _decode_one:
+            # cwd and bare names: ffmpeg's error text goes to the caller and must not name local folders
             proc = await asyncio.create_subprocess_exec(
-                "ffmpeg", "-v", "error", "-nostdin", "-i", src, "-vn", "-ac", "1", "-ar", str(worker.SR),
-                "-t", str(MAX_AUDIO_S), "-c:a", "pcm_f32le", dst, stderr=asyncio.subprocess.PIPE)
+                "ffmpeg", "-v", "error", "-nostdin", *INPUT_ONLY, "-i", "input", "-vn", "-ac", "1",
+                "-ar", str(worker.SR), "-t", str(MAX_AUDIO_S), "-c:a", "pcm_f32le", "audio.wav", cwd=d,
+                stderr=asyncio.subprocess.PIPE)
             try:
                 _, err = await asyncio.wait_for(proc.communicate(), DECODE_TIMEOUT)
             except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
                 raise HTTPException(504, f"decoding took over {DECODE_TIMEOUT:.0f} s") from None
+            finally:
+                if proc.returncode is None:  # timed out or the request was cancelled
+                    proc.kill()
+                    await proc.communicate()  # not wait(): a full stderr pipe would keep it from returning
         os.remove(src)
         if proc.returncode != 0:
             raise HTTPException(422, f"cannot decode audio: {err.decode(errors='replace')[-300:]}")

@@ -606,6 +606,30 @@ async def voices() -> dict:
 VOICE_ID = r"^[a-z0-9][a-z0-9_-]{0,47}$"
 ENCODE_MAX_BYTES = 50 * 1024 * 1024
 CUSTOM_MAX = int(os.environ.get("TTS_CUSTOM_MAX", "500"))
+DECODE_S = 120.0
+# a stranger's file: ffmpeg may open nothing but it (a playlist or a DASH manifest names other files and URLs)
+INPUT_ONLY = ("-protocol_whitelist", "file,pipe", "-format_whitelist",
+              "mov,matroska,ogg,wav,w64,mp3,flac,aac,asf,avi,flv,mpegts,mpeg,aiff,caf,amr,ac3,eac3,dts,au,wv,ape,tta,"
+              "mpc,mpc8")
+
+
+async def _wav_of(src: str, wav: str, seconds: int, field: str = "") -> None:
+    """The first `seconds` of an uploaded recording as 24 kHz mono 16-bit `wav` (same folder as `src`), or 422."""
+    # cwd and bare names: ffmpeg's error text goes to the caller and must not name local folders
+    p = await asyncio.create_subprocess_exec("ffmpeg", "-nostdin", "-loglevel", "error", "-y", *INPUT_ONLY,
+                                             "-i", os.path.basename(src), "-t", str(seconds), "-ac", "1", "-ar", "24000",
+                                             "-c:a", "pcm_s16le", os.path.basename(wav), cwd=os.path.dirname(src),
+                                             stderr=asyncio.subprocess.PIPE)
+    try:
+        _, err = await asyncio.wait_for(p.communicate(), DECODE_S)
+    except asyncio.TimeoutError:
+        raise HTTPException(422, f"{field}not a readable audio file: decoding took over {DECODE_S:.0f} s") from None
+    finally:
+        if p.returncode is None:  # timed out or the request was cancelled
+            p.kill()
+            await p.communicate()  # not wait(): a full stderr pipe would keep it from returning
+    if p.returncode != 0 or not os.path.isfile(wav):
+        raise HTTPException(422, f"{field}not a readable audio file: {err.decode(errors='replace')[-200:]}")
 
 
 def vector_sha256(vector: list[float]) -> str:
@@ -631,12 +655,7 @@ async def voices_encode(request: Request, audio: UploadFile = File(...)) -> dict
                 if size > ENCODE_MAX_BYTES:
                     raise HTTPException(413, "audio larger than 50 MB")
                 f.write(chunk)
-        p = await asyncio.create_subprocess_exec("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", src, "-t", "300",
-                                                 "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", wav,
-                                                 stderr=asyncio.subprocess.PIPE)
-        _, err = await p.communicate()
-        if p.returncode != 0 or not os.path.isfile(wav):
-            raise HTTPException(422, f"not a readable audio file: {err.decode(errors='replace')[-200:]}")
+        await _wav_of(src, wav, 300)
         if os.path.getsize(wav) < 3 * 24000 * 2:
             raise HTTPException(422, "too short: give at least 3 s (15-30 s of continuous speech is best)")
         out = await run(worker.encode_voice, wav, request=request)
@@ -680,12 +699,7 @@ async def _ref_recording(voice_id: str, req: CustomVoice) -> None:
     with tempfile.TemporaryDirectory(prefix="ref-") as tmp:
         src, wav = os.path.join(tmp, "in"), os.path.join(tmp, "ref.wav")
         open(src, "wb").write(raw)
-        p = await asyncio.create_subprocess_exec("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", src, "-t", "30",
-                                                 "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", wav,
-                                                 stderr=asyncio.subprocess.PIPE)
-        _, err = await p.communicate()
-        if p.returncode != 0 or not os.path.isfile(wav):
-            raise HTTPException(422, f"ref_audio: not a readable audio file: {err.decode(errors='replace')[-200:]}")
+        await _wav_of(src, wav, 30, "ref_audio: ")
         if os.path.getsize(wav) < 3 * 24000 * 2:
             raise HTTPException(422, "ref_audio: too short, give 3-30 s (5-20 s clones best)")
         os.makedirs(worker.CUSTOM_DIR, exist_ok=True)
@@ -998,7 +1012,7 @@ class LexiconRule(BaseModel):
 def _lexicon_info() -> dict:
     text = lexicon.read_text()
     rules = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
-    return {"path": lexicon.PATH, "rules": rules, "text": text}
+    return {"path": os.path.basename(lexicon.PATH), "rules": rules, "text": text}
 
 
 def _write_lexicon(text: str) -> dict:
