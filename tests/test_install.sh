@@ -95,6 +95,28 @@ grep -q "^COMPOSE_FILE=.*compose.gpu.yaml" "$T/node/.env" || fail "no GPU varian
 rm -f "$T/bin/nvidia-smi"
 echo "GPU driver older than 580: CPU variant with a reason; 596: GPU variant ok"
 
+# ---------- 1c. init-opus: a copy cut off half-way leaves no version, so the next run copies again ----------
+python3 - "$ROOT/compose.yaml" "$T/opus" > "$T/init-opus.sh" <<'EOF'
+import json, sys   # the command as the container's shell gets it ($$ is compose's $), its folders under a temporary one
+line = next(x for x in open(sys.argv[1]) if "/cache/opus-mt/.models-version" in x and "command:" in x)
+print(json.loads(line.split("command:", 1)[1])[2].replace("$$", "$").replace("/cache/", sys.argv[2] + "/cache/")
+      .replace("/models/", sys.argv[2] + "/models/"))
+EOF
+mkdir -p "$T/opus/cache/opus-mt/en" "$T/opus/models/opus-mt/en" "$T/opusbin"
+echo old > "$T/opus/cache/opus-mt/en/model.bin"; echo 3 > "$T/opus/cache/opus-mt/.models-version"
+echo new > "$T/opus/models/opus-mt/en/model.bin"
+printf '#!/bin/sh\nexit 0\n' > "$T/opusbin/chown"   # the test may run without root
+printf '#!/bin/sh\n: > "%s"\nexit 1\n' "$T/opus/cache/opus-mt/en/model.bin" > "$T/opusbin/cp"   # a full disk
+chmod +x "$T/opusbin/"*
+opus() { PATH="$T/opusbin:$PATH" OPUS_MODELS_TAG="$1" sh "$T/init-opus.sh"; }
+opus 4 && fail "init-opus: a failed copy passed"
+[ ! -e "$T/opus/cache/opus-mt/.models-version" ] || fail "init-opus: truncated models still named version $(cat "$T/opus/cache/opus-mt/.models-version")"
+rm "$T/opusbin/cp"
+opus 3 >/dev/null || fail "init-opus: the copy failed"   # e.g. rolled back to the release with the old models
+[ "$(cat "$T/opus/cache/opus-mt/en/model.bin" "$T/opus/cache/opus-mt/.models-version" | tr '\n' ' ')" = "new 3 " ] || fail "init-opus: models not copied again"
+opus 3 | grep -q "opus models 3 present" || fail "init-opus: copied the same version again"
+echo "init-opus: a copy cut off half-way is done again ok"
+
 # ---------- 2. uninstall: --dry-run touches nothing; odd folders are refused ----------
 : > "$T/docker.log"
 out=$(NODE_DIR="$T/node" sh "$ROOT/install.sh" --uninstall --dry-run 2>&1) || fail "dry-run uninstall failed: $out"
