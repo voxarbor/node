@@ -1,6 +1,6 @@
 """No request waits for a model to download (audit 2026-12-24): stanza's 190 MB held every phrase of a new node, the
-punctuation model's 1.1 GB every translation. Stubs, no models, no network. Needs fastapi and huggingface_hub:
-python tests/test_no_download_in_request.py  (finds services/ next to tests/)"""
+punctuation model's 1.1 GB every translation, m2m100's 1.9 GB a phrase with a digit left. Stubs, no models, no
+network. Needs fastapi and huggingface_hub: python tests/test_no_download_in_request.py  (finds services/ next to tests/)"""
 import asyncio
 import os
 import re
@@ -125,6 +125,43 @@ def a_failed_stanza_download_does_not_fail_the_phrase(app):
     assert len(Download.made) == 2
 
 
+def reads(app, left, m2m100=None):
+    """what verbalize() makes of "Є 25 і X7." when the span model leaves digits; m2m100: its answer when cached"""
+    asked = []
+
+    def spans(part):   # one number alone it reads; `left`: how it does the whole sentence
+        return {"25": "двадцять п'ять", "7": "7"}.get(part, left)
+
+    def snapshot(repo, local_files_only=False, **kw):
+        asked.append(local_files_only)
+        raise OSError("not in the cache")
+
+    fresh(app)
+    sys.modules["huggingface_hub"].snapshot_download = snapshot
+    sys.modules["ctranslate2"] = types.ModuleType("ctranslate2")
+    sys.modules["transformers"] = types.ModuleType("transformers")
+    sys.modules["transformers"].M2M100Tokenizer = None
+    real, app.worker._verbalize_accentuk, app.worker._verbalizer = app.worker._verbalize_accentuk, spans, None
+    seq2seq = app.worker._verbalize_m2m100
+    if m2m100:
+        app.worker._verbalize_m2m100 = lambda part, download=True: m2m100
+    try:
+        got = app.worker.verbalize("Є 25 і X7.")
+    finally:
+        app.worker._verbalize_accentuk, app.worker._verbalize_m2m100 = real, seq2seq
+    assert all(asked), "a download in the worker"
+    return got
+
+
+def leftover_digits_without_m2m100_are_spoken(app):
+    assert reads(app, "Є 25 і X7.") == "Є двадцять п'ять і X сім."
+    assert reads(app, "Є двадцять п'ять і ікс сім.") == "Є двадцять п'ять і ікс сім."
+
+
+def a_cached_m2m100_is_still_used(app):
+    assert reads(app, "Є 25 і X7.", "Є двадцять п'ять і ікс сім.") == "Є двадцять п'ять і ікс сім."
+
+
 # ---- translate ------------------------------------------------------------------------------------------------------
 class Request:
     async def is_disconnected(self):
@@ -192,7 +229,8 @@ def the_model_is_there_only_with_all_its_files(app):
 
 
 TESTS = {"tts": (a_word_gets_its_stress_while_stanza_downloads, a_node_that_has_stanza_uses_it_at_once,
-                 a_half_downloaded_stanza_is_not_loaded, a_failed_stanza_download_does_not_fail_the_phrase),
+                 a_half_downloaded_stanza_is_not_loaded, a_failed_stanza_download_does_not_fail_the_phrase,
+                 leftover_digits_without_m2m100_are_spoken, a_cached_m2m100_is_still_used),
          "translate": (the_model_is_there_only_with_all_its_files,
                        punctuate_answers_503_at_once_while_the_model_downloads, translation_goes_on_meanwhile,
                        one_download_at_a_time)}

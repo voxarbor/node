@@ -388,16 +388,19 @@ def split_to_parts(text: str, group: bool = True, group_chars: int = 20) -> list
     return parts
 
 
-def _verbalize_m2m100(part: str) -> str:
+def _verbalize_m2m100(part: str, download: bool = True) -> str:
+    """download=False: only when its 1.9 GB are on the node (OSError otherwise)"""
     global _verbalizer
     if _verbalizer is None:
         import ctranslate2
         from huggingface_hub import snapshot_download
         from transformers import M2M100Tokenizer
 
-        path = _cached_first(lambda: snapshot_download("skypro1111/m2m100-ukr-verbalization-ct2",
-                                                       allow_patterns=["*.bin", "*.json"]))
-        tok = _cached_first(lambda: M2M100Tokenizer.from_pretrained("skypro1111/m2m100-ukr-verbalization"))
+        get = _cached_first if download else lambda load: load()
+        path = get(lambda: snapshot_download("skypro1111/m2m100-ukr-verbalization-ct2",
+                                             allow_patterns=["*.bin", "*.json"], local_files_only=not download))
+        tok = get(lambda: M2M100Tokenizer.from_pretrained("skypro1111/m2m100-ukr-verbalization",
+                                                          local_files_only=not download))
         tok.src_lang = "uk"
         _verbalizer = (ctranslate2.Translator(path, device="cpu", compute_type="int8"), tok)
     translator, tok = _verbalizer
@@ -435,6 +438,17 @@ def _plus(t: str) -> str:
     return _PLUS.sub(" плюс ", t).replace("  ", " ")
 
 
+_DIGITS = "нуль один два три чотири п'ять шість сім вісім дев'ять".split()
+
+
+def _read_each(pattern: str, read, t: str) -> str:
+    """t with every match of pattern read on its own, apart from the letters next to it"""
+    def one(m):
+        before, after = t[:m.start()][-1:], t[m.end():][:1]
+        return " " * before.isalnum() + read(m.group(0)) + " " * after.isalnum()
+    return re.sub(pattern, one, t).replace("  ", " ")
+
+
 def verbalize(text: str) -> str:
     verb = _verbalize_m2m100 if VERBALIZER == "m2m100" else _verbalize_accentuk
     out = []
@@ -461,8 +475,12 @@ def verbalize(text: str) -> str:
         if re.search(r"\d", done) and VERBALIZER != "m2m100":
             # digits left over are not spoken at all (IPA drops them): a missing/failed span model must not
             # silence numbers, so fall back to the seq2seq verbalizer for this sentence
-            print(f"verbalizer left digits, using m2m100: {done[:80]!r}", flush=True)
-            done = _verbalize_m2m100(bare)
+            print(f"verbalizer left digits: {done[:80]!r}", flush=True)
+            try:
+                done = _verbalize_m2m100(bare, download=False)
+            except Exception:  # not on this node: every number as a plain cardinal
+                done = _read_each(r"\d+", lambda n: verb(n).strip(" ."), done)
+            done = _read_each(r"\d", lambda d: _DIGITS[int(d)], done)
         for plain, marked in stressed.items():
             done = re.sub(rf"(?<![\w'ʼ’]){re.escape(plain)}(?![\w'ʼ’])", marked, done)
         out.append(done)
