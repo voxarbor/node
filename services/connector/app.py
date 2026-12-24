@@ -362,6 +362,8 @@ class Link:
                 f = json.loads(msg)
             except ValueError:
                 continue
+            if not isinstance(f, dict):
+                continue
             t = f.get("type")
             if t == "req":
                 self.on_req(f)

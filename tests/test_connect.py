@@ -162,6 +162,16 @@ class Coord:
         return self.res[sid], bytes(self.data.get(sid, b""))
 
 
+async def a_frame_that_is_no_object_is_ignored(co):
+    ws = co.ws
+    for frame in ("[1]", "5", '"x"', "null"):
+        await ws.send_str(frame)
+    await co.req(90, "POST", "/tts/v1/echo", body="{}")
+    res, data = await co.wait(90, 5)
+    assert res["status"] == 200 and data == b"{}" and co.ws is ws, (res, data)
+    print("a frame that is no JSON object is ignored ok")
+
+
 async def main():
     gw = web.Application()
     gw.router.add_get("/capabilities", gw_caps)
@@ -210,6 +220,7 @@ async def main():
         assert res["headers"].get("x-rtf") == "0.1" and "set-cookie" not in res["headers"], res["headers"]
         assert res["end"]["type"] == "res_end"
         print("inline request ok (local auth replaced the coordinator's, header allowlists)")
+        await a_frame_that_is_no_object_is_ignored(co)
 
         blob = os.urandom(5 * 1024 * 1024 + 123)
         await co.req(2, "POST", "/diarize/v1/upload", stream=blob)
