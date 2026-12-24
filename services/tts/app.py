@@ -16,6 +16,7 @@ import subprocess
 import json
 import logging
 import re
+import sys
 import time
 import uuid
 from urllib.parse import quote
@@ -128,9 +129,31 @@ def drop_stale_cancels(now: float) -> None:
             pass
 
 
+_stanza: subprocess.Popen | None = None  # downloads stanza's models
+_stanza_at = 0.0
+
+
+def fetch_stanza(now: float) -> None:
+    """Downloads the stress models a worker missed (worker.STANZA_WANTED), at most once in 10 minutes."""
+    global _stanza, _stanza_at
+    if not os.path.exists(worker.STANZA_WANTED) or (_stanza and _stanza.poll() is None):
+        return
+    if _stanza and _stanza.returncode == 0:
+        _stanza = None
+        os.remove(worker.STANZA_WANTED)  # the worker tries them at its next word
+    elif not _stanza_at or now - _stanza_at > 600:
+        _stanza_at = now
+        _stanza = subprocess.Popen([sys.executable, "-c", "import worker; worker.fetch_stanza()"],
+                                   cwd=os.path.dirname(os.path.abspath(__file__)))
+
+
 async def _reaper() -> None:
     while True:
         await asyncio.sleep(30)
+        try:
+            fetch_stanza(time.monotonic())
+        except OSError as exc:  # no memory, no disk: tried again, and the rest of this loop goes on
+            log.warning("stanza models: %s", exc)
         await comfy_idle(time.monotonic())
         await comfy_forget()
         drop_stale_cancels(time.time())
@@ -1168,6 +1191,8 @@ def drop_retired_voices() -> int:
 
 @app.on_event("startup")  # here, not in main(): `uvicorn app:app` (a node without Docker) needs it too
 async def _start() -> None:
+    with contextlib.suppress(OSError):
+        os.remove(worker.STANZA_WANTED)  # of the run before
     asyncio.create_task(_reaper())
     drop_retired_voices()
     asyncio.get_running_loop().run_in_executor(None, lambda: (lambda n: n and log.warning(

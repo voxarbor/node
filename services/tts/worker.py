@@ -232,16 +232,75 @@ def init() -> None:
         pass
 
 
-def _stress():
-    global _stressify
-    if _stressify is None:
-        import stanza
-        from ukrainian_word_stress import Stressifier
+STANZA_WANTED = os.path.join(tempfile.gettempdir(), "tts-stanza-wanted")  # the worker misses stanza's models: the API process downloads them and removes this
 
-        if not os.path.isdir(os.path.join(os.environ.get("STANZA_RESOURCES_DIR", ""), "uk", "pos")):
-            stanza.download("uk", processors="tokenize,pos,mwt", logging_level="WARN")
-        _stressify = Stressifier()
-    return _stressify
+
+def _stress():
+    """word -> word with its stress: the word-stress fork, or _plain_stress while its stanza models are not here
+    (their ~190 MB inside a phrase held every other phrase)"""
+    global _stressify
+    if _stressify is None and not os.path.exists(STANZA_WANTED):
+        _stressify = _load_stressifier()
+        if _stressify is None:
+            try:
+                open(STANZA_WANTED, "w").close()
+            except OSError:  # a full disk: no reason to fail the phrase
+                pass
+    return _stressify or _plain_stress
+
+
+def fetch_stanza() -> None:
+    """In a process of its own (app.fetch_stanza): the worker stops when idle, and a cut file starts from zero."""
+    import stanza
+
+    stanza.download("uk", processors="tokenize,pos,mwt", logging_level="WARN")
+
+
+def _load_stressifier():
+    """The Stressifier from what is on the disk, None when something is missing (it would download it)."""
+    from huggingface_hub import constants
+    from stanza.resources.common import DEFAULT_MODEL_DIR  # STANZA_RESOURCES_DIR
+    from ukrainian_word_stress import Stressifier
+
+    if not (os.path.isfile(os.path.join(DEFAULT_MODEL_DIR, "resources.json"))
+            and os.path.isdir(os.path.join(DEFAULT_MODEL_DIR, "uk", "pos"))):
+        return None
+    constants.HF_HUB_OFFLINE = True  # a download cut midway leaves some of the models
+    try:
+        return Stressifier()
+    except Exception as exc:
+        print(f"stanza models not loaded: {exc!r}"[:300], flush=True)
+        return None
+    finally:
+        constants.HF_HUB_OFFLINE = False
+
+
+@functools.cache
+def _stress_dict():
+    from importlib.resources import files
+
+    import marisa_trie
+
+    trie = marisa_trie.BytesTrie()
+    trie.load(str(files("ukrainian_word_stress") / "data" / "stress.trie"))
+    return trie
+
+
+def _plain_stress(t: str) -> str:
+    """What Stressifier does without stanza: its dictionary, then its neural accentor. Only a word with several
+    possible stresses is not told apart by its part of speech."""
+    import ukrainian_accentor
+    from ukrainian_word_stress.stressify_ import find_accent_positions
+
+    def one(m):
+        w = m.group(0)
+        if ACUTE in w or not _VOWELS & set(w):
+            return w
+        at = find_accent_positions(_stress_dict(), {"text": w})
+        for i in sorted(at, reverse=True):
+            w = w[:i] + ACUTE + w[i:]
+        return w if at else ukrainian_accentor.process(w, mode="stress")
+    return _WORD.sub(one, t)
 
 
 def _accent_uk(text: str) -> str:
