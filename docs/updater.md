@@ -98,6 +98,7 @@ Cheap local checks: only this container's own compose project; manifest images o
    again every 5 minutes (`.updater/prev/pending.json` stays until it does), newer releases are installed meanwhile.
    When the files `.env` names now do not start the old version (a GPU file added without an `up`), the files the updater's
    container was made with are tried, and stay in use until the next release.
+   While a roll back is stuck, the failed version put on by hand is rolled back too: `sh install.sh` clears that first.
 
 Self-replacement: a container cannot recreate itself through compose (the client dies with it), so the updater starts
 a one-shot `docker run --rm` of the *new* updater image with the socket, which runs `docker compose up -d --no-deps
@@ -108,7 +109,8 @@ How the updater runs compose like the owner does: it reads its own container lab
 the socket and reuses them. The compose files are looked up again on every turn (15 s): `COMPOSE_FILE` in `.env` is taken
 as it is; without it, the label's files, minus those deleted from the node folder since, plus a `compose.override.yaml`
 that appeared next to a lone `compose.yaml`. A listed file that is not there is reported as `error` and nothing is updated
-until it is fixed. The node folder is mounted at the same absolute path inside the updater, so relative
+until it is fixed. A `COMPOSE_FILE` in `.env` wins over `-f` files given by hand (one with a `$` variable in it is not
+used). The node folder is mounted at the same absolute path inside the updater, so relative
 paths (`./Caddyfile`) resolve the same way. Works on Linux, WSL and Docker Desktop.
 
 The updater also removes `NODE_JOIN_CODE` from `.env` once the connector is enrolled and connected.

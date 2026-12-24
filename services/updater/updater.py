@@ -132,7 +132,7 @@ class Project:
         if not os.path.exists(self.env_file):
             raise RuntimeError(f"{self.env_file} is not visible to the updater: mount it (docs/updater.md) or set UPDATER_MODE=off")
         listed = (self.env_get("COMPOSE_FILE") or "").strip("\"'")
-        if listed:
+        if listed and "$" not in listed:  # variables are compose's to expand
             sep = (self.env_get("COMPOSE_PATH_SEPARATOR") or "").strip("\"'") or ":"
             files = [os.path.normpath(os.path.join(self.wd, f)) for f in listed.split(sep) if f]
         else:
@@ -159,10 +159,11 @@ class Project:
         return cmd, env
 
     def env_get(self, key):
+        value = None
         for line in open(self.env_file):
-            if line.startswith(key + "="):
-                return re.split(r"\s+#", line.split("=", 1)[1], maxsplit=1)[0].strip()  # an inline comment is not part of it
-        return None
+            if line.startswith(key + "="):  # the last line counts, as for compose; an inline comment is not part of it
+                value = re.split(r"\s+#", line.split("=", 1)[1], maxsplit=1)[0].strip()
+        return value
 
     def tag(self):
         return self.env_get("VOXARBOR_NODE_TAG")

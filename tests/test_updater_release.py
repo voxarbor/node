@@ -544,6 +544,14 @@ n.apply("v2.0.0", n.prepared["v2.0.0"])
 assert n.up_files == [GPU, GPU, CPU] and os.path.exists(n.pending) and not n.p.held, (n.up_files, n.p.held)
 print("M1 a GPU file added to .env does not keep the roll back from starting the node ok")
 
+# the last line of a key counts, as for compose; a COMPOSE_FILE with a variable is compose's to expand: the label's files
+n = node()
+put(n, "compose.gpu.yaml", env="COMPOSE_FILE=gone.yaml\nCOMPOSE_FILE=compose.yaml:compose.gpu.yaml\n")
+assert names(n) == GPU and n.p.env_get("COMPOSE_FILE") == "compose.yaml:compose.gpu.yaml"
+put(n, env="COMPOSE_FILE=compose.yaml:${EXTRA}\n")
+assert names(n) == CPU
+print("L-a, L-b .env: the last line counts, a COMPOSE_FILE with a variable leaves the label's files ok")
+
 # the wall clock set back an hour does not hold the next roll back
 n = node()
 n.broken = {"v1.0.0"}

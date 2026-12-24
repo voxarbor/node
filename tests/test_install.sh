@@ -105,6 +105,7 @@ for l in GATEWAY_PORT=127.0.0.1:8790 COMPOSE_PROFILES=fetch NODE_MODE=gentle TTS
 # reinstall_keeps_port_profile_mode_and_cpus; the installer's own override is not saved
 sed -i -e 's/^GATEWAY_PORT=.*/GATEWAY_PORT=127.0.0.1:9000/' -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES="gen, fetch"  # render/' \
   -e 's/^TTS_CPUS=.*/TTS_CPUS=3/' -e 's/^STT_CPUS=.*/STT_CPUS=64/' -e 's/^STT_THREADS=.*/STT_THREADS=6/' -e '/^DIARIZE_THREADS=/d' "$T/node2/.env"
+sed -i '1i COMPOSE_PROFILES=old' "$T/node2/.env"   # the last line of a key counts, as for compose
 again --services tts,stt >/dev/null
 for l in GATEWAY_PORT=127.0.0.1:9000 COMPOSE_PROFILES=gen NODE_MODE=gentle TTS_CPUS=3 STT_THREADS=6 DIARIZE_THREADS=2; do has "$l" "reinstall"; done
 has STT_CPUS=8 "more cores than the machine has"

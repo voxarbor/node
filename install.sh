@@ -223,7 +223,7 @@ setenv VOXARBOR_NODE_TAG "$TAG";         setenv NODE_SERVICES "$SERVICES"
 keepenv STT_THREADS "$half"; keepenv TTS_THREADS "$quarter"; keepenv TRANSLATE_THREADS "$quarter"; keepenv DIARIZE_THREADS "$quarter"
 for s in STT TTS TRANSLATE DIARIZE; do
   keepenv "${s}_CPUS" "$N"
-  have=$(sed -n "s/^${s}_CPUS=\([0-9]*\).*/\1/p" .env | head -n 1)
+  have=$(sed -n "s/^${s}_CPUS=\([0-9]*\).*/\1/p" .env | tail -n 1)
   [ "${have:-0}" -le "$N" ] || setenv "${s}_CPUS" "$N"   # Docker does not start a service with more cores than there are
 done
 if [ -n "$LIGHT" ]; then   # a light node shares its machine: translation gets at most 4 threads / 4 cores / 4 GB
@@ -231,7 +231,7 @@ if [ -n "$LIGHT" ]; then   # a light node shares its machine: translation gets a
   setenv TRANSLATE_THREADS "$t"; setenv TRANSLATE_CPUS "$t"; setenv TRANSLATE_MEM 4g
 fi
 # only the word fetch is the installer's: other profiles (gen) stay
-others=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | head -n 1 | sed 's/[[:space:]]#.*//' | tr -d "\"' \t\r" | tr ',' '\n' | grep -vx -e fetch -e '' | paste -sd, -)
+others=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -n 1 | sed 's/[[:space:]]#.*//' | tr -d "\"' \t\r" | tr ',' '\n' | grep -vx -e fetch -e '' | paste -sd, -)
 setenv COMPOSE_PROFILES "${FETCH:+fetch${others:+,}}$others"
 if [ -z "$OLD" ] || [ -n "$MODE" ]; then setenv NODE_MODE "${MODE#normal}"; fi
 OFF_ALL=""; for s in $OFF; do OFF_ALL="$OFF_ALL $s"; [ "$s" != stt ] || OFF_ALL="$OFF_ALL init-stt"; done
