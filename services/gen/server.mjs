@@ -484,6 +484,7 @@ function view(j) {
 }
 
 async function pump() {
+  for (const id of [...queue]) if (!jobs.has(id)) queue.splice(queue.indexOf(id), 1);
   // a queued part cannot start while the node drains for an update: hand it back at once, so the coordinator gives
   // it to another node instead of the node and the part waiting for each other (canceled = no try counted)
   if (queue.length && draining())
@@ -526,6 +527,7 @@ async function work(job) {
   if (job.status === "canceled") return;
   const root = path.join(BUNDLES, job.input.sha256, meta.root);
   job.video = [...await fsp.readdir(root, { recursive: true }), ...job.apart.map((f) => f.path)].some((f) => VIDEO_FILE.test(f));
+  if (job.status === "canceled") return;  // and forgotten: put back, it would stop the queue
   // asked again, now that its cost is known and the downloads are over: it waits, as for a busy machine
   if (memoryShort(job)) { job.status = "queued"; job.started = null; queue.unshift(job.id); return; }
   const part = s.part || "video";

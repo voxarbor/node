@@ -720,6 +720,16 @@ try:
     assert wait("r-m-v", timeout=60)["status"] == "done"
     print("memory: a part with a video waits for more room ok")
 
+    # one canceled at any moment of its start, while memory is short, holds nothing: the next part renders
+    available(6.5)
+    for n in range(20):
+        assert call("POST", "/v1/jobs", {**body, "id": f"r-m-c{n}"})[0] == 202
+        time.sleep(0.003 * n)
+        call("DELETE", f"/v1/jobs/r-m-c{n}")
+    assert call("POST", "/v1/jobs", job("r-m-after", part="info"))[0] == 202
+    assert wait("r-m-after", timeout=60)["status"] == "done"
+    print("memory: a part canceled as it is put back holds nothing ok")
+
     available(30)
     assert call("POST", "/v1/jobs", job("r-m-2", composition="Slow", concurrency=1))[0] == 202
     until("r-m-2", "running")
