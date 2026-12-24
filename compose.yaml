@@ -171,6 +171,7 @@ services:
       GEN_CACHE_GB: ${GEN_CACHE_GB:-20}         # bundles kept on disk (LRU)
       GEN_MIN_FREE_GB: ${GEN_MIN_FREE_GB:-10}   # a new bundle is refused when less would stay free
       GEN_PAUSE: ${GEN_PAUSE:-0}                # 1: take no new parts
+      GEN_MIN_FREE_RAM_GB: ${GEN_MIN_FREE_RAM_GB:-4}  # RAM a part leaves free for the host's other programs
       GEN_SHARED_MEMORY: ${GEN_SHARED_MEMORY:-1}  # 0: frames as screenshots (slower), the same picture
     volumes:
       - gen-cache:/cache
@@ -182,7 +183,7 @@ services:
     deploy:
       resources:
         # owner 2026-11-28: no hard caps by default. 0 = all cores, no memory limit; gen keeps itself within RAM by
-        # its default concurrency (cores, at most one render thread per GB of 3/4 of the RAM). Set a number to cap.
+        # the threads it takes: as many as the free memory holds (GEN_MIN_FREE_RAM_GB). Set a number to cap.
         limits: { cpus: "${GEN_CPUS:-0}", memory: "${GEN_MEM:-0}" }
 
   # One-off: copies the Opus-MT models into the translate volume, only on install or when OPUS_MODELS_TAG changes:

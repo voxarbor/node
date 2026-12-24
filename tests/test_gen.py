@@ -26,6 +26,8 @@ cache = os.path.join(work, "cache")  # gen's /cache where it must survive a rest
 os.makedirs(cache)
 os.chmod(cache, 0o777)
 
+MEM_BASE, MEM_THREAD = 1e9, 0.3e9  # server.mjs: the measured process memory of a part, and of each thread
+
 
 def sh(*cmd, **kw):
     r = subprocess.run(cmd, capture_output=True, text=True, **kw)
@@ -626,7 +628,8 @@ try:
     nproc = int(sh("docker", "run", "--rm", "alpine:3.20", "nproc").strip())
     ram = int(sh("docker", "run", "--rm", "alpine:3.20", "sh", "-c", "awk '/MemTotal/ {print $2}' /proc/meminfo")) * 1024
     assert h["cores"] == nproc, (h["cores"], nproc)
-    assert h["concurrency_default"] == max(1, min(nproc, int(ram * 0.75 // 1e9))), (h["concurrency_default"], nproc, ram)
+    holds = int((ram * 0.9 - MEM_BASE) // MEM_THREAD)  # threads by their measured cost, not one a GB
+    assert h["concurrency_default"] == max(1, min(nproc, holds)), (h["concurrency_default"], nproc, ram)
     h = start_gen(limits=("--cpus", "3", "--memory", "4g"))
     assert h["cores"] == 3 and h["concurrency_default"] == 3 and abs(h["memory_gb"] - 4.3) < 0.1, h
     root = os.path.dirname(HERE)
@@ -639,6 +642,99 @@ try:
         lim = cfg["deploy"]["resources"]["limits"]
         assert cfg["cpu_shares"] == 128 and float(lim.get("cpus", 0)) == 0 and int(lim.get("memory", 0)) == 0, (files, cfg)
     print("defaults: all cores, RAM-bound concurrency, cpu_shares 128, no compose caps ok")
+
+    # memory: threads by what is free beyond the host's reserve, a running part given back before the host runs out,
+    # half the threads after a process was killed for memory. The host's and the cgroup's numbers are the test's own
+    fake = os.path.join(work, "fake")
+    os.makedirs(fake)
+    os.chmod(fake, 0o755)
+
+    def put(name, text):
+        with open(os.path.join(fake, name + ".tmp"), "w") as f:
+            f.write(text)
+        os.replace(os.path.join(fake, name + ".tmp"), os.path.join(fake, name))
+
+    def available(gb):
+        put("meminfo", f"MemTotal: 65000000 kB\nMemAvailable: {int(gb * 1e9 / 1024)} kB\n")
+
+    def health():
+        return json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5))
+
+    def until(jid, *statuses, timeout=120):
+        end = time.time() + timeout
+        while (j := json.loads(call("GET", f"/v1/jobs/{jid}")[1]))["status"] not in statuses:
+            assert time.time() < end, j
+            time.sleep(0.5)
+        return j
+
+    def threads(jid):
+        log = subprocess.run(["docker", "logs", "gentest-gen"], capture_output=True, text=True).stdout
+        return int(log.split(f"job {jid} renders with ")[1].split()[0])
+
+    put("memory.max", "max\n")
+    put("memory.events", "oom 0\noom_kill 0\n")
+    available(4.5)
+    fakes = ("-v", f"{fake}:/fake:ro", "-e", "GEN_MEMINFO=/fake/meminfo", "-e", "GEN_CGROUP=/fake")
+    h = start_gen(*fakes)
+    assert h["busy"] and h["busy_reason"] == "not enough free memory: 4.5 GB", h
+    assert call("POST", "/v1/jobs", job("r-m-1", part="info"))[0] == 202
+    j = until("r-m-1", "paused", timeout=20)
+    assert j["busy_reason"] == "not enough free memory: 4.5 GB", j
+    available(4 + (MEM_BASE + 2.5 * MEM_THREAD) / 1e9)  # the reserve, and room for two threads
+    assert wait("r-m-1", timeout=60)["status"] == "done"
+    assert threads("r-m-1") == 2 < h["concurrency_default"], (threads("r-m-1"), h["concurrency_default"])
+    print("memory: no part without room beyond the reserve, fewer threads with little ok")
+
+    # a video among the job's files: its part costs 2.5 GB more, and waits as for a busy machine until there is room
+    sha, size = given(b"not really a video")
+    body = job("r-m-v", composition="Given")
+    body["inputs"] += [{"role": "file", "sha256": sha, "bytes": size, "mime": "video/mp4", "path": "public/clip.mp4"}]
+    available(4 + (MEM_BASE + 2.5 * MEM_THREAD) / 1e9)
+    assert call("POST", "/v1/jobs", body)[0] == 202
+    j = until("r-m-v", "paused", timeout=60)
+    assert j["busy_reason"].startswith("not enough free memory") and health()["busy_reason"] == j["busy_reason"], j
+    available(30)
+    assert wait("r-m-v", timeout=60)["status"] == "done"
+    print("memory: a part with a video waits for more room ok")
+
+    available(30)
+    assert call("POST", "/v1/jobs", job("r-m-2", composition="Slow", concurrency=1))[0] == 202
+    until("r-m-2", "running")
+    available(1)
+    time.sleep(5)  # a dip does not stop it
+    available(30)
+    time.sleep(2)
+    assert until("r-m-2", "running", "canceled", "error", "done")["status"] == "running"
+    t = time.time()
+    available(1)
+    j = wait("r-m-2", timeout=60)
+    assert j["status"] == "canceled" and j["error_code"] == "low_memory" and j["error"] == "not enough free memory: 1.0 GB", j
+    assert 9 <= time.time() - t < 20, time.time() - t
+    time.sleep(2)
+    assert sh("docker", "exec", "gentest-gen", "sh", "-c", "ps -eo comm | grep -c chrome || true").strip() == "0"
+    no_temp()
+    print("memory: the running part given back after 10 s under 1.5 GB ok")
+
+    available(30)
+    assert call("POST", "/v1/jobs", job("r-m-3", composition="Slow"))[0] == 202
+    until("r-m-3", "running")
+    time.sleep(3)
+    put("memory.events", "oom 1\noom_kill 1\n")  # and the kill itself
+    sh("docker", "exec", "gentest-gen", "sh", "-c",
+       "for p in /proc/[0-9]*; do grep -q 'render[.]mjs' $p/cmdline 2>/dev/null && kill -9 ${p#/proc/}; done; true")
+    j = wait("r-m-3", timeout=60)
+    assert j["status"] == "error" and j["error_code"] == "render_failed" and j["error"].startswith("out of memory"), j
+    assert call("POST", "/v1/jobs", job("r-m-4", part="info"))[0] == 202
+    assert wait("r-m-4", timeout=60)["status"] == "done"
+    assert threads("r-m-4") == max(1, threads("r-m-3") // 2), (threads("r-m-3"), threads("r-m-4"))
+    print("memory: a kill for memory is the node's failure, then half the threads ok")
+
+    # under a limit (GEN_MEM) the default follows the measured cost
+    put("memory.max", f"{int((MEM_BASE + 2.5 * MEM_THREAD) / 0.9)}\n")
+    put("memory.current", "50000000\n")
+    h = start_gen(*fakes)
+    assert h["concurrency_default"] == 2 and not h["busy"], h
+    print("memory: a limit holds as many threads as their cost says ok")
     print("GEN OK")
 except BaseException:
     print(subprocess.run(["docker", "logs", "--tail", "40", "gentest-gen"], capture_output=True, text=True).stdout[-4000:])

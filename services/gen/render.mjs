@@ -26,7 +26,8 @@ const browserExecutable = found ? path.join(SHELLS, found) : null;  // null: the
 try {
   const comp = await selectComposition({ serveUrl: job.serveUrl, id: job.composition, inputProps: job.props || {},
                                          chromiumOptions, browserExecutable, logLevel: "error",
-                                         timeoutInMilliseconds: TIMEOUT_MS });
+                                         timeoutInMilliseconds: TIMEOUT_MS,
+                                         offthreadVideoCacheSizeInBytes: job.video_cache || null });
   const info = { frames_total: comp.durationInFrames, fps: comp.fps, width: comp.width, height: comp.height,
                  seconds: comp.durationInFrames / comp.fps };
   out({ type: "info", ...info });
@@ -71,7 +72,10 @@ try {
   };
   const common = { composition: comp, serveUrl: job.serveUrl, inputProps: job.props || {}, frameRange: [a, b],
                    outputLocation: job.output, chromiumOptions, browserExecutable, logLevel: "error", overwrite: true,
-                   concurrency: job.concurrency || null, timeoutInMilliseconds: TIMEOUT_MS, onProgress: told };
+                   concurrency: job.concurrency || null, timeoutInMilliseconds: TIMEOUT_MS, onProgress: told,
+                   // the decoded video frames kept: Remotion's own default takes half of the free memory
+                   offthreadVideoCacheSizeInBytes: job.video_cache || null,
+                   mediaCacheSizeInBytes: job.video_cache || null };
   if (job.part === "audio") {
     // audio only: WAV (Remotion's sample rate is 48 kHz); the coordinator encodes aac/opus when muxing
     await renderMedia({ ...common, codec: "wav" });

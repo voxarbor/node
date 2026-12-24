@@ -38,6 +38,16 @@ const Given = () => {
   return <AbsoluteFill style={{ backgroundColor: colour }} />;
 };
 
+// every frame takes half a second: a part still running when the test does something to its node
+const Slow = () => {
+  const frame = useCurrentFrame();
+  useEffect(() => {
+    const handle = delayRender();
+    setTimeout(() => continueRender(handle), 500);
+  }, [frame]);
+  return <AbsoluteFill style={{ backgroundColor: "#123" }} />;
+};
+
 export const Root = () => (
   <>
     <Composition id="Fixture" component={Fixture} durationInFrames={120} fps={30} width={320} height={180}
@@ -47,5 +57,6 @@ export const Root = () => (
                  defaultProps={{ title: "odd" }} />
     <Composition id="Clear" component={Clear} durationInFrames={10} fps={30} width={320} height={180} />
     <Composition id="Given" component={Given} durationInFrames={5} fps={30} width={320} height={180} />
+    <Composition id="Slow" component={Slow} durationInFrames={120} fps={30} width={320} height={180} />
   </>
 );

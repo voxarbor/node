@@ -57,14 +57,43 @@ function cgroupCores() {
   return null;
 }
 const CORES = Math.min(os.availableParallelism ? os.availableParallelism() : HOST_CORES, cgroupCores() || Infinity);
-// memory this container may use: its cgroup limit, else the node's RAM (no limit by default since 0.18.6)
-function memBytes() {
-  try { const m = fs.readFileSync("/sys/fs/cgroup/memory.max", "utf8").trim(); if (m !== "max") return Number(m); } catch { /* v1 */ }
-  return os.totalmem();
+// ---------------------------------------------------------------- memory --------------------------------------
+// The process memory of a part (anon + shared, not page cache; 1080p, Remotion 4.0.547, gen 0.18.27), measured on
+// real videos: a base, more where the composition may hold video, and a cost per render thread.
+const GB = 1e9;
+const MEM_BASE = 1.0 * GB, MEM_VIDEO = 2.5 * GB, MEM_THREAD = 0.3 * GB;
+const VIDEO_FILE = /\.(mp4|m4v|mov|webm|mkv)$/i;  // in the bundle or among the job's files
+const VIDEO_CACHE = 1 * GB;     // decoded frames of the part's videos; Remotion's own default is half of the free memory
+const LEAST_THREADS = 2;        // a part for which fewer fit is not started
+const RESERVE = Number(env.GEN_MIN_FREE_RAM_GB || 4) * GB;  // left to the host's other programs
+const LOW = 1.5 * GB, LOW_S = 10;  // less than this on the host for so long: the running part is stopped
+const MEMINFO = env.GEN_MEMINFO || "/proc/meminfo";   // both are for tests
+const CGROUP = env.GEN_CGROUP || "/sys/fs/cgroup";
+
+const read = (file) => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
+const stat = (text, key) => Number(new RegExp(`^${key}:?\\s+(\\d+)`, "m").exec(text)?.[1] || 0);
+function hostFree() {  // Windows has no meminfo: os.freemem is GlobalMemoryStatusEx's available memory
+  const kb = stat(read(MEMINFO), "MemAvailable");
+  return kb ? kb * 1024 : os.freemem();
 }
-// default render threads: all cores, but at most one per GB of 3/4 of the memory (a Chrome tab of a 1080p render
-// takes ~0.5-1 GB), so an uncapped gen does not push the node into swap
-const CONCURRENCY = Math.max(1, Math.min(CORES, Math.floor((memBytes() * 0.75) / 1e9)));
+function memLimit() {  // the container's (GEN_MEM); none by default since 0.18.6
+  const max = read(path.join(CGROUP, "memory.max")).trim();
+  return max && max !== "max" ? Number(max) : null;
+}
+function cgroupRoom() {  // what the limit leaves: page cache is given back when asked for
+  const max = memLimit();
+  if (max === null) return Infinity;
+  const s = read(path.join(CGROUP, "memory.stat"));
+  return max - Number(read(path.join(CGROUP, "memory.current"))) + stat(s, "inactive_file") + stat(s, "active_file");
+}
+const oomKills = () => stat(read(path.join(CGROUP, "memory.events")), "oom_kill");  // by any OOM killer, v2 only
+const fitting = (bytes, video) => Math.max(0, Math.floor((bytes - MEM_BASE - (video ? MEM_VIDEO : 0)) / MEM_THREAD));
+const threadsNow = (video) => fitting(Math.min(hostFree() - RESERVE, cgroupRoom() * 0.9), video);
+const memoryReason = () => `not enough free memory: ${(Math.max(0, Math.min(hostFree(), cgroupRoom())) / GB).toFixed(1)} GB`;
+const memBytes = () => memLimit() ?? os.totalmem();
+// default render threads: all cores, as many as the container's memory (else the node's) holds
+const CONCURRENCY = Math.max(1, Math.min(CORES, fitting(memBytes() * 0.9)));
+const afterOom = { threads: 0, until: 0 };  // a process was killed for memory: half the threads for an hour
 
 export const SETTINGS = {
   type: "object", additionalProperties: false, properties: {
@@ -86,6 +115,7 @@ export const SETTINGS = {
   },
 };
 
+const OOM_SAID = /out of memory|cannot allocate memory|ENOMEM|bad_alloc|allocation failed/i;
 const jobs = new Map();      // id -> job
 // audit #38: a job POSTed with lease_s is canceled when the coordinator has not asked about it (status, its files)
 // for that long: a part it gave to another node does not keep rendering here. Finished files are left to the TTL.
@@ -148,7 +178,13 @@ async function busyReason() {
   if (draining()) return "draining for an update";
   if (await ttsBusy()) return "voicing";
   if (load.external) return "the machine is busy";
-  return null;
+  return memoryShort(jobs.get(queue[0]));
+}
+
+const threadsAsked = (job) => Math.min(CORES, job?.settings.concurrency || CONCURRENCY);  // Remotion refuses more than CORES
+// why the next part (none waits: any part) may not start for memory; job.video is known once its bundle is unpacked
+function memoryShort(job) {
+  return threadsNow(job?.video) < Math.min(LEAST_THREADS, threadsAsked(job)) ? memoryReason() : null;
 }
 
 // ---------------------------------------------------------------- cache: bundles and files ---------------------
@@ -457,7 +493,7 @@ async function pump() {
     log("job", job.id, job.status, job.error || "");
   } finally {
     if (job.status !== "done" && job.partial) await fsp.rm(job.partial, { force: true }).catch(() => {});
-    job.ended = now(); job.proc = null; running = null;
+    job.ended = job.status === "queued" ? null : now(); job.proc = null; running = null;  // queued: it waits for memory
     setImmediate(pump);
   }
 }
@@ -475,25 +511,32 @@ async function work(job) {
   job.remotion = ver;
   if (job.apart.length) await ensureFiles(job);
   if (job.status === "canceled") return;
+  const root = path.join(BUNDLES, job.input.sha256, meta.root);
+  job.video = [...await fsp.readdir(root, { recursive: true }), ...job.apart.map((f) => f.path)].some((f) => VIDEO_FILE.test(f));
+  // asked again, now that its cost is known and the downloads are over: it waits, as for a busy machine
+  if (memoryShort(job)) { job.status = "queued"; job.started = null; queue.unshift(job.id); return; }
   const part = s.part || "video";
   await fsp.mkdir(OUT, { recursive: true });
   const file = path.join(OUT, `${job.id}.${part === "audio" ? "wav" : "mp4"}`);
   job.partial = file;  // removed when the part does not end "done" (audit #11)
   if ((await diskFreeGB(OUT)) < MIN_FREE_GB) throw Object.assign(new Error(
     `less than ${MIN_FREE_GB} GB free on the disk for the output`), { code: "disk_full" });
-  const root = path.join(BUNDLES, job.input.sha256, meta.root);
   // short: Windows paths end at 260 characters and Chrome's profile is deep
   const tmp = path.join(TMP, randomBytes(4).toString("hex"));
   fs.mkdirSync(tmp, { recursive: true });
   const req = { serveUrl: job.apart.length ? path.join(tmp, "serve") : root, composition: s.composition, props: s.props || {},
                 part, frames: s.frames, codec: s.codec || "h264", crf: s.crf ?? 18, pix_fmt: s.pix_fmt || "yuv420p",
                 scale: s.scale ?? 1,
-                concurrency: Math.min(CORES, s.concurrency || CONCURRENCY),  // Remotion refuses more than CORES
+                video_cache: VIDEO_CACHE,
                 gl: s.gl || GL_DEFAULT, output: file, remotion_dir: remotionDir(ver), shared_memory: SHARED_MEMORY };
-  let t0, res;
+  let t0, res, kills;
   try {
     if (job.apart.length) await serveDir(job, root, req.serveUrl);
     if (job.status === "canceled") return;
+    const capped = now() < afterOom.until ? afterOom.threads : Infinity;
+    req.concurrency = Math.max(1, Math.min(threadsAsked(job), threadsNow(job.video), capped));
+    log("job", job.id, "renders with", req.concurrency, "threads");
+    kills = oomKills();
     job.status = "running";  // no await from here to the spawn, so that no cancel can slip in between
     t0 = now();
     res = await new Promise((resolve) => {
@@ -528,7 +571,12 @@ async function work(job) {
           killTree(p.pid);
         }
       }, 5000);
-      p.on("close", (code) => { clearInterval(watch); resolve({ code, last, stderr }); });
+      let low = null;
+      const ram = setInterval(() => {  // given back before the kernel has to kill something on the host
+        if (hostFree() >= LOW) low = null;
+        else if (now() - (low ??= now()) >= LOW_S) giveBack(job, memoryReason());
+      }, 1000);
+      p.on("close", (code) => { clearInterval(watch); clearInterval(ram); resolve({ code, last, stderr }); });
     });
   } finally {
     // not awaited: the part's status does not wait; retries: killed Chrome processes hold files for a moment
@@ -541,10 +589,15 @@ async function work(job) {
   if (job.disk_full) throw Object.assign(new Error(`the disk ran low (< ${MIN_FREE_GB / 2} GB free) while rendering`),
                                          { code: "disk_full" });
   const last = res.last || (part === "info" && res.code === 0 && job.info ? { type: "info" } : null);
-  if (!last || last.type === "error") {
+  const failed = !last || last.type === "error";
+  // the kernel's count (a Chrome tab killed may not fail the part), else what the failure says (Windows)
+  const oom = oomKills() > kills || (failed && OOM_SAID.test(`${last?.message || ""} ${res.stderr}`));
+  if (oom) Object.assign(afterOom, { threads: Math.max(1, Math.floor(req.concurrency / 2)), until: now() + 3600 });
+  if (failed) {
     if (last?.frames_total) job.info = { ...(job.info || {}), frames_total: last.frames_total };
-    throw Object.assign(new Error(last?.message || `render exited ${res.code}: ${res.stderr.trim().slice(-300)}`),
-                        { code: last?.code || "render_failed" });
+    const why = last?.message || `render exited ${res.code}: ${res.stderr.trim().slice(-300)}`;
+    // "out of memory": the coordinator reads it as the node's own failure, not the composition's
+    throw Object.assign(new Error(oom ? `out of memory: ${why}` : why), { code: last?.code || "render_failed" });
   }
   const info = job.info || {};
   if (part === "info") {
@@ -568,6 +621,13 @@ async function work(job) {
   }
   job.status = "done"; job.progress = 1; job.frames_done = job.frames || 0; job.eta_s = 0;
   log("job", job.id, "done", part, `${(now() - t0).toFixed(1)} s`);
+}
+
+// canceled: the coordinator gives the part to another node and counts no try
+function giveBack(job, reason) {
+  if (job.status === "canceled") return;
+  cancel(job); job.error = reason; job.error_code = "low_memory";
+  log("job", job.id, "canceled:", reason);
 }
 
 function cancel(job) {

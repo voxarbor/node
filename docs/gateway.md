@@ -401,12 +401,20 @@ Model `remotion` (kind `render`) renders one part of a Remotion composition per 
   because the node serves viewers (connector `busy.json` `viewers`: live stt / tts / translate / diarize /
   fetch requests; the coordinator's /gen requests and /capabilities do not count) or TTS, drains for an update, runs in economy mode, `GEN_PAUSE=1`, or the machine
   is busy (CPU load > 70 % of the cores or GPU > 40 % for a minute while the node itself is idle). It is a live
-  state: the part starts when that ends. A started part is not interrupted.
+  state: the part starts when that ends. A started part is not interrupted for these (for memory it is: below).
 - outputs: video `[{sha256, mime: video/mp4, bytes, frames, seconds, frames_total, fps, width, height}]` (no audio,
   every part a separate encode starting with a key frame, x264 preset medium); audio `audio/wav` (48 kHz) of
   `frames` or of the whole composition; info `[{frames_total, fps, width, height, seconds}]` without rendering.
   Errors: `frames_out_of_range` (with `frames_total`), `no_composition`, `unsupported_remotion_version`,
-  `input_unavailable`, `input_corrupt`, `disk_full`, `render_failed`.
+  `input_unavailable`, `input_corrupt`, `disk_full`, `render_failed`, `low_memory` (status `canceled`: below).
+- Memory (0.18.27): a part takes as many threads as the free memory holds (the host's available memory less
+  `GEN_MIN_FREE_RAM_GB`, 4; under `GEN_MEM` also 9/10 of what the limit leaves), counted as 1 GB and 0.3 GB a
+  thread, and 2.5 GB more where the bundle or the job's files hold a video (mp4, m4v, mov, webm, mkv; measured
+  process memory of 1080p parts). Where not even two fit, no part starts: `busy_reason`
+  `not enough free memory: N GB`, a queued part is `paused` with it. A running part is stopped when the host has under
+  1.5 GB available for 10 s: `canceled`, `error_code` `low_memory`, the same words in `error`. A process of the part
+  killed for memory (the kernel's count; on Windows what the failure says) makes its error start `out of memory:`,
+  and for the next hour parts take half as many threads. Decoded video frames kept in memory: 1 GB.
 - Exact picture (gen 0.3.3+, the same on every node): H.264 High or H.265, `yuv420p` or `yuv444p` as asked, limited
   range (`tv`), converted and tagged as `bt709`, SAR 1:1 (an odd composition size loses one pixel); where a page has no background the picture is black. gen `/health` and
   `services.gen` say `picture: "bt709"` and `platform` (`linux` | `win32`), `models[]` `remotion` says `platform` and
@@ -436,7 +444,7 @@ Model `remotion` (kind `render`) renders one part of a Remotion composition per 
   `cpu_cores` and `cpu_free_cores`.
 - Limits (since 0.18.6): none by default: `GEN_CPUS` 0 (all cores) and `GEN_MEM` 0 (no limit), `cpu_shares` 128 so
   that every other service of the node wins when the CPU is contended. `health` shows `cores`, `memory_gb` and
-  `concurrency_default`. Set `GEN_CPUS` / `GEN_MEM` in `.env` to cap it.
+  `concurrency_default` (the threads under no shortage). Set `GEN_CPUS` / `GEN_MEM` in `.env` to cap it.
 - An update drains the node as usual; a part still running then is cut by the restart (the coordinator retries it).
 
 ## Translation engine
