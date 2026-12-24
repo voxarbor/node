@@ -19,6 +19,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 USER = os.environ.get("TTS_UI_USER", "voice")
+BEHIND_PROXY = os.environ.get("TTS_UI_BEHIND_PROXY", "").lower() == "true"
 COOKIE = "ozv_session"
 SESSION_DAYS = 30
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -100,11 +101,13 @@ class Throttle:
 
 
 def _client(scope) -> str:
-    """Peer address plus the address Caddy appended to X-Forwarded-For (the peer is Caddy behind the proxy)."""
-    headers = dict(scope.get("headers") or [])
-    xff = headers.get(b"x-forwarded-for", b"").decode("latin-1").split(",")[-1].strip()
+    """The peer address; behind a reverse proxy (TTS_UI_BEHIND_PROXY=true) the one it appended to X-Forwarded-For.
+    Without a proxy that header is whatever the client typed: a new one each time would dodge the throttle."""
     peer = (scope.get("client") or ("?", 0))[0]
-    return f"{peer}|{xff}"
+    if not BEHIND_PROXY:
+        return peer
+    headers = dict(scope.get("headers") or [])
+    return headers.get(b"x-forwarded-for", b"").decode("latin-1").split(",")[-1].strip() or peer
 
 
 def _is_https(scope) -> bool:
