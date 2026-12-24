@@ -259,26 +259,14 @@ async def audio(request: Request) -> StreamingResponse:
     url = youtube_url((await request.json()).get("url"))
     slot = Slot()
     await slot.__aenter__()
-    try:
-        await gate()
-    except BaseException:
-        await slot.__aexit__(None, None, None)
-        raise
-    tmp = tempfile.mkdtemp()
-    extf = os.path.join(tmp, "ext")
-    args = base_args() + cookies_args(tmp) + ["-f", "bestaudio", "--print-to-file", "before_dl:%(ext)s", extf,
-                                             "-o", "-", "--", url]
-    p = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                                             limit=1 << 20)
+    tmp = p = errtask = None
     errbuf = bytearray()
+    cleaned = False
 
     async def read_err() -> None:  # read stderr all along: a full pipe would stall yt-dlp (#31)
         while chunk := await p.stderr.read(1 << 14):
             errbuf.extend(chunk[-8192:])
             del errbuf[:-8192]
-    errtask = asyncio.create_task(read_err())
-
-    cleaned = False
 
     async def cleanup() -> None:  # once, from whichever path ends first (Fable #11)
         nonlocal cleaned
@@ -286,31 +274,39 @@ async def audio(request: Request) -> StreamingResponse:
             return
         cleaned = True
         try:  # the slot is freed whatever happens here: a yt-dlp already gone makes kill() raise
-            with contextlib.suppress(ProcessLookupError):
-                if p.returncode is None:
-                    p.kill()
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(p.wait(), 10)
-            errtask.cancel()
-            shutil.rmtree(tmp, ignore_errors=True)
+            if p:  # None: it never started
+                with contextlib.suppress(ProcessLookupError):
+                    if p.returncode is None:
+                        p.kill()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(p.wait(), 10)
+                errtask.cancel()
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
         finally:
             await slot.__aexit__(None, None, None)
 
-    try:
-        first = await asyncio.wait_for(p.stdout.read(65536), TIMEOUT)
-    except asyncio.TimeoutError:
-        await cleanup()
-        raise HTTPException(504, {"error": "timeout", "detail": "no audio data from yt-dlp"})
-    except BaseException:  # the handler cancelled while waiting (client gone): free the slot, stop yt-dlp
+    try:  # everything after the slot: a full disk or a yt-dlp that does not start must free it too
+        await gate()
+        tmp = tempfile.mkdtemp()
+        extf = os.path.join(tmp, "ext")
+        args = base_args() + cookies_args(tmp) + ["-f", "bestaudio", "--print-to-file", "before_dl:%(ext)s", extf,
+                                                 "-o", "-", "--", url]
+        p = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                 limit=1 << 20)
+        errtask = asyncio.create_task(read_err())
+        try:
+            first = await asyncio.wait_for(p.stdout.read(65536), TIMEOUT)
+        except asyncio.TimeoutError:
+            raise HTTPException(504, {"error": "timeout", "detail": "no audio data from yt-dlp"}) from None
+        if not first:
+            await p.wait()
+            await asyncio.wait_for(errtask, 5)
+            raise fail(errbuf.decode(errors="replace"))
+        ext = open(extf).read().strip() if os.path.isfile(extf) else "bin"
+    except BaseException:  # also the handler cancelled while waiting (client gone): free the slot, stop yt-dlp
         await asyncio.shield(cleanup())
         raise
-    if not first:
-        await p.wait()
-        await asyncio.wait_for(errtask, 5)
-        err = errbuf.decode(errors="replace")
-        await cleanup()
-        raise fail(err)
-    ext = open(extf).read().strip() if os.path.isfile(extf) else "bin"
 
     async def body():
         try:
