@@ -242,4 +242,152 @@ assert "VOXARBOR_NODE_TAG=v1.0.0" in e and "OPUS_MODELS_TAG=2" in e, e
 assert open(os.path.join(wd2, "compose.yaml")).read() == "old compose.yaml"
 assert u3.recover_interrupted() is False                  # done once
 print("#9 interrupted update rolled back at the next start (tag, files, opus pin) ok")
+
+
+# ---------- 24.12 L1, L9: a roll back that did not bring the node up is tried again ----------
+class Stop(BaseException):
+    """ends loop() from the fake sleep"""
+
+
+def node(tag="v1.0.0"):
+    """a node folder on `tag` with v2.0.0 and v3.0.0 in the cache; up() and healthy() are the test's"""
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, ".env"), "w").write(f"VOXARBOR_NODE_TAG={tag}\n")
+    open(os.path.join(d, "compose.yaml"), "w").write("compose " + tag)
+    for t in ("v2.0.0", "v3.0.0"):
+        os.makedirs(os.path.join(d, ".updater", t))
+        open(os.path.join(d, ".updater", t, "compose.yaml"), "w").write("compose " + t)
+    q = object.__new__(upd.Project)
+    q.name, q.wd, q.env_file, q.own = "voxarbor-node", d, os.path.join(d, ".env"), lambda path: None
+    q.files = q.label_files = [os.path.join(d, "compose.yaml")]
+    n = object.__new__(upd.Updater)
+    n.p, n.cache, n.st = q, os.path.join(d, ".updater"), upd.Status()
+    n.st.d.update(last_update=None, failed={}, pending_self=None)
+    n.prepared = {t: {"files": {"compose.yaml": ""}} for t in ("v2.0.0", "v3.0.0")}
+    n.pulled, n.drain_since, n.render_since, n.wanted, n.idle_since = {"v2.0.0", "v3.0.0"}, None, None, None, None
+    n.gw_down, n.gw_healed = None, 0.0
+    n.opus_needed, n.gateway_sync, n.repair = (lambda m: False), (lambda only_when_quiet=False: False), (lambda cur: None)
+    n.replace_self, n.retired_cleanup, n.join_code_cleanup, n.gateway_watch = (lambda: None,) * 4
+    n.ups = []
+
+    def up(files=None):
+        n.ups.append(q.tag())
+        if q.tag() in n.broken:
+            raise RuntimeError("the docker daemon does not answer")
+    n.up, n.broken, n.healthy = up, set(), lambda t: (False, "broken release")
+    n.pending = os.path.join(n.cache, "prev", "pending.json")
+    n.compose = lambda: open(os.path.join(d, "compose.yaml")).read()
+    return n
+
+
+upd.CTL = tempfile.mkdtemp()
+upd.HEALTH_MIN = 0                            # a release that does not get healthy fails at once
+upd.desired = lambda: dict(wish)
+upd.effective_mode = lambda d: "auto"
+upd.busy_streams, upd.tts_idle, upd.gen_busy = (lambda: 0), (lambda: True), (lambda: (False, False))
+
+
+def loop(n, turns):
+    """`turns` turns of the main loop; returns the pauses of its sleeps"""
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        if slept.count(15) == turns:
+            raise Stop
+    real, upd.time.sleep = upd.time.sleep, sleep
+    try:
+        n.loop()
+    except Stop:
+        pass
+    finally:
+        upd.time.sleep = real
+    return slept
+
+
+# a_rollback_whose_up_fails_keeps_pending_and_is_retried, a_retry_does_not_change_last_update_or_seq
+wish = {"version": "v2.0.0"}
+n = node()
+n.broken = {"v1.0.0"}
+n.apply("v2.0.0", n.prepared["v2.0.0"])
+assert n.ups == ["v2.0.0", "v1.0.0"] and os.path.exists(n.pending), (n.ups, "pending.json gone: nobody starts the node again")
+assert n.st.d["state"] == "rolled_back" and "v2.0.0" in n.st.d["failed"], n.st.d
+loop(n, 1)
+assert len(n.ups) == 2 and n._recover_at > upd.time.time() + 290, "tried again at once, not after 5 min"
+last, seq = dict(n.st.d["last_update"]), n.st.d["seq"]
+n._recover_at = 0.0                           # 5 min later, still broken
+loop(n, 1)
+assert n.ups[2:] == ["v1.0.0"] and os.path.exists(n.pending), n.ups
+n._recover_at, n.broken = 0.0, set()          # and 5 min later Docker works
+loop(n, 2)
+assert n.ups[3:] == ["v1.0.0"] and not os.path.exists(n.pending), n.ups
+assert (n.st.d["last_update"], n.st.d["seq"]) == (last, seq), (n.st.d, last, seq)
+print("L1 a roll back that did not start the node is tried again every 5 min, told once ok")
+
+# a_newer_release_goes_on_while_the_rollback_is_stuck: its backup is still the old version
+n = node()
+n.broken = {"v1.0.0"}
+n.apply("v2.0.0", n.prepared["v2.0.0"])
+wish = {"version": "v3.0.0"}
+n.healthy = lambda t: (True, None)
+real_deadline, upd.HEALTH_MIN = upd.HEALTH_MIN, 10
+clock = [upd.time.time()]
+real_time, upd.time.time = upd.time.time, lambda: clock.__setitem__(0, clock[0] + 20) or clock[0]
+try:
+    loop(n, 2)                                # drains, then installs
+finally:
+    upd.time.time, upd.HEALTH_MIN = real_time, real_deadline
+assert n.p.tag() == "v3.0.0" and n.compose() == "compose v3.0.0" and not os.path.exists(n.pending), (n.p.tag(), n.ups)
+assert upd.read_json(os.path.join(n.cache, "prev", "tag.json"))["tag"] == "v1.0.0"
+assert open(os.path.join(n.cache, "prev", "compose.yaml")).read() == "compose v1.0.0"
+assert n.st.d["last_update"]["ok"] is True, n.st.d
+print("L1 a stuck roll back does not hold a newer release, the backup stays the old version ok")
+
+# a_restore_error_is_retried: a full disk during the roll back must not leave the node idle on the new tag
+wish = {"version": "v2.0.0"}
+n = node()
+copy2, full = upd.shutil.copy2, [True]
+
+
+def copy2_full(src, dst, **kw):
+    if full[0] and os.path.dirname(src).endswith("prev"):
+        raise OSError(28, "No space left on device")
+    return copy2(src, dst, **kw)
+
+
+upd.shutil.copy2 = copy2_full
+try:
+    loop(n, 2)                                # drains; installs, fails, cannot roll back
+    assert n.p.tag() == "v2.0.0" and "v2.0.0" in n.st.d["failed"], (n.p.tag(), n.st.d)
+    loop(n, 1)
+    assert n.st.d["state"] == "error" and os.path.exists(n.pending), n.st.d
+    full[0] = False
+    loop(n, 1)
+finally:
+    upd.shutil.copy2 = copy2
+assert n.p.tag() == "v1.0.0" and n.compose() == "compose v1.0.0" and not os.path.exists(n.pending), n.p.tag()
+assert n.ups[-1] == "v1.0.0" and n.st.d["state"] == "rolled_back", (n.ups, n.st.d)
+assert n.st.d["last_update"]["error"].startswith("not healthy"), n.st.d
+print("L1 a roll back stopped by a full disk is tried again and ends on the old version ok")
+
+# no prune before the roll back: .env names the new release then, the old images would go
+n = node("v2.0.0")
+os.makedirs(os.path.dirname(n.pending))
+upd.write_json(n.pending, {"from": "v1.0.0", "to": "v2.0.0"})
+upd.write_json(os.path.join(n.cache, "prev", "tag.json"), {"tag": "v1.0.0"})
+n.st.d["pending_self"] = "x"
+calls.clear()
+wish = {"version": "v1.0.0"}
+loop(n, 1)
+assert n.p.tag() == "v1.0.0" and not [c for c in calls if "prune.sh" in c], calls
+print("L1 no prune while an update waits for its roll back ok")
+
+# a_hand_installed_version_drops_the_leftover_pending
+n = node("v3.0.0")
+os.makedirs(os.path.dirname(n.pending))
+upd.write_json(n.pending, {"from": "v1.0.0", "to": "v2.0.0"})
+upd.write_json(os.path.join(n.cache, "prev", "tag.json"), {"tag": "v1.0.0"})
+assert n.recover_interrupted() is False
+assert n.p.tag() == "v3.0.0" and not n.ups and not os.path.exists(n.pending), (n.p.tag(), n.ups)
+print("L9 a version installed by hand is not rolled back by a leftover of an older update ok")
 print("UPDATER RELEASE OK")

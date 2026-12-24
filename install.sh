@@ -248,6 +248,8 @@ for ref in $($DOCKER compose config --images </dev/null | sort -u) \
 done
 
 # ---------- switch: the verified release and settings replace the node's files ----------
+# an update that did not end is not rolled back over the version installed now
+rm -f "$DIR/.updater/prev/pending.json" 2>/dev/null || $SUDO rm -f "$DIR/.updater/prev/pending.json" 2>/dev/null || true
 for f in $FILES SHA256SUMS SHA256SUMS.sigstore.json manifest.json manifest.json.sigstore.json .env; do mv -f "$f" "$DIR/$f"; done
 if [ -f compose.override.yaml ]; then mv -f compose.override.yaml "$DIR/"; else rm -f "$DIR/compose.override.yaml"; fi
 cd "$DIR" && rm -rf "$STAGE"; trap - EXIT

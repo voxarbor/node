@@ -354,6 +354,8 @@ def effective_mode(d):
 
 # ---------------------------------------------------------------- the update ------------------------------------
 class Updater:
+    _recover_at = 0.0  # no roll back is tried again before this time
+
     def __init__(self):
         self.st = Status()
         self.p = Project()
@@ -515,10 +517,12 @@ class Updater:
                 raise RuntimeError(f"not healthy after {HEALTH_MIN:.0f} min: {why}")
         except Exception as exc:  # noqa: BLE001
             log("update failed:", exc, "- rolling back to", cur)
-            self.roll_back(prev)
-            failed = dict(self.st.d.get("failed") or {}, **{tag: now_iso()})
-            self.st.set(state="rolled_back", error=str(exc)[:300], failed=failed,
-                        last_update={"from": cur, "to": tag, "ok": False, "at": now_iso(), "error": str(exc)[:300]})
+            try:
+                self.roll_back(prev)
+            finally:  # a roll back that raised (full disk) is retried by the loop; the release has failed all the same
+                failed = dict(self.st.d.get("failed") or {}, **{tag: now_iso()})
+                self.st.set(state="rolled_back", error=str(exc)[:300], failed=failed,
+                            last_update={"from": cur, "to": tag, "ok": False, "at": now_iso(), "error": str(exc)[:300]})
             return
         os.remove(os.path.join(prev, "pending.json"))
         self.st.set(state="idle", error=None,
@@ -532,7 +536,8 @@ class Updater:
         self.replace_self()
 
     def roll_back(self, prev):
-        """the previous release files, tag and Opus pin back, the node up again (also after an interrupted update)"""
+        """the previous release files, tag and Opus pin back, the node up again (also after an interrupted update);
+        pending.json stays until the node is up, so the loop tries again (recover_interrupted)"""
         for n in RELEASE_FILES:
             if os.path.exists(os.path.join(prev, n)):
                 shutil.copy2(os.path.join(prev, n), os.path.join(self.p.wd, n))
@@ -544,20 +549,33 @@ class Updater:
         try:
             self.up()
         except Exception as exc2:  # noqa: BLE001
-            log("rollback up failed:", exc2)
+            log("rollback up failed, again in 5 min:", exc2)
+            self._recover_at = time.time() + 300
+            return
         self.gateway_sync()
         with contextlib.suppress(OSError):
             os.remove(os.path.join(prev, "pending.json"))
 
     def recover_interrupted(self):
         """audit #9: an update cut off between changing the files and its health check (restart, power loss, SIGTERM)
-        left the new tag in .env while the containers may still be the old ones: roll it back; the next step retries"""
+        left the new tag in .env while the containers may still be the old ones: roll it back; the next step retries.
+        Also a roll back that did not bring the node up: again every 5 min, the steps go on meanwhile"""
         prev = os.path.join(self.cache, "prev")
         pend = read_json(os.path.join(prev, "pending.json"))
         if not pend:
             return False
-        log(f"the update {pend.get('from')} -> {pend.get('to')} was interrupted: rolling back")
+        change = (pend.get("from"), pend.get("to"))
+        if self.p.tag() not in change:  # another version was installed by hand since: nothing to roll back
+            log(f"dropped the leftover of the update {change[0]} -> {change[1]}: the node is on {self.p.tag()}")
+            os.remove(os.path.join(prev, "pending.json"))
+            return False
+        if time.time() < self._recover_at:
+            return False
+        log(f"the update {change[0]} -> {change[1]} did not end: rolling back")
         self.roll_back(prev)
+        last = self.st.d.get("last_update") or {}
+        if last.get("ok") is False and (last.get("from"), last.get("to")) == change:
+            return True  # told already; the state is the step's
         self.st.set(state="rolled_back", error="interrupted update rolled back",
                     last_update={"from": pend.get("from"), "to": pend.get("to"), "ok": False, "at": now_iso(),
                                  "error": "interrupted"})
@@ -821,12 +839,9 @@ class Updater:
             self.retired_cleanup()
         except Exception as exc:  # noqa: BLE001
             log("retired cleanup:", exc)
-        try:
-            self.recover_interrupted()
-        except Exception as exc:  # noqa: BLE001
-            log("interrupted update recovery:", exc)
-        if self.st.d.get("pending_self"):
-            # first start after replacing myself: the previous updater image is free now, prune it too
+        if self.st.d.get("pending_self") and not os.path.exists(os.path.join(self.cache, "prev", "pending.json")):
+            # first start after replacing myself: the previous updater image is free now, prune it too (not before a
+            # roll back: .env still names the new release, the images of the previous one would go)
             cmd, env = self.p.compose()
             pr = run(["sh", os.path.join(self.p.wd, "prune.sh")], check=False, env=dict(env, COMPOSE=" ".join(cmd)),
                      timeout=1800)
@@ -835,6 +850,7 @@ class Updater:
         errors, gw_check, gw_watch = 0, 0.0, 0.0
         while True:
             try:
+                self.recover_interrupted()
                 self.step()
                 self.join_code_cleanup()
                 if time.time() - gw_watch > 60:

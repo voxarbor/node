@@ -74,6 +74,14 @@ out=$(FAIL_PULL=1 run_install) && fail "reinstall went on after a failed pull"
 [ ! -e "$T/node/.install-new" ] || fail "staging folder left behind after a failed reinstall"
 echo "failed pull: nothing switched, reinstall keeps the node; .env 0600 all the time ok"
 
+# reinstall_removes_a_leftover_pending: an old unfinished update is not rolled back over the version installed now
+mkdir -p "$T/node/.updater/prev"; echo '{"from": "v0.0.0", "to": "v0.0.1"}' > "$T/node/.updater/prev/pending.json"
+out=$(FAIL_PULL=1 run_install) && fail "reinstall went on after a failed pull"
+[ -e "$T/node/.updater/prev/pending.json" ] || fail "a failed reinstall dropped the running node's pending update"
+out=$(run_install) && fail "the fake node connected?"
+[ ! -e "$T/node/.updater/prev/pending.json" ] || fail "a leftover pending.json survived the reinstall: $out"
+echo "reinstall: the leftover of an unfinished update is dropped ok"
+
 # ---------- 1b. GPU: a driver older than the GPU images need (580) installs the CPU variant with a reason ----------
 printf '#!/bin/sh\ncase "$*" in *driver_version*) echo "$FAKE_DRV" ;; *name*) echo "RTX Test" ;; *) echo "GPU 0: RTX Test" ;; esac\n' > "$T/bin/nvidia-smi"
 chmod +x "$T/bin/nvidia-smi"
