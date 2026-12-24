@@ -300,6 +300,8 @@ def models(services: dict) -> list[dict]:
             out[-1]["lease_s_max"] = ge["lease_s_max"]
         if ge.get("platform"):  # gen 0.3.3+: "linux" | "win32" (the coordinator prefers Linux nodes)
             out[-1]["platform"] = ge["platform"]
+        if ge.get("inputs"):  # gen with files apart from the bundle: ["bundle", "file"] (the coordinator sends none else)
+            out[-1]["inputs"] = ge["inputs"]
     return out
 
 
@@ -389,7 +391,7 @@ def _probe(name: str, url: str, st: dict) -> dict:
         elif name == "gen":
             s.update({k: h.get(k) for k in ("remotion", "busy", "busy_reason", "paused", "running", "queued",
                                             "bundles", "perf", "settings", "versions", "slots", "cores",
-                                            "cpu_free_cores", "lease_s_max", "picture", "platform")},
+                                            "cpu_free_cores", "lease_s_max", "picture", "platform", "inputs")},
                      engine="remotion", model=f"Remotion {h.get('remotion')} + Chrome Headless Shell",
                      model_revision=h.get("remotion"), device=h.get("device") or "cpu",
                      endpoints=["/v1/jobs", "/v1/files"])
