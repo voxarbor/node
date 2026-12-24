@@ -4,6 +4,7 @@ services/fetch next to tests/), or in the image: docker run --rm -e API_KEY=x -v
 -v $PWD/tests/test_fetch_slots.py:/t.py:ro ghcr.io/voxarbor/node-fetch:<tag> python /t.py"""
 import asyncio
 import os
+import shutil
 import sys
 import tempfile
 
@@ -49,6 +50,7 @@ def a_cookies_copy_that_fails_frees_the_slot_and_the_folder():
         assert not os.listdir(root), os.listdir(root)
     finally:
         app.COOKIES, tempfile.tempdir = "", None
+        shutil.rmtree(root)
 
 
 def a_yt_dlp_that_does_not_start_frees_the_slot():

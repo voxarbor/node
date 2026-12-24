@@ -7,6 +7,7 @@ or with a venv: python tests/test_voice_encode.py (finds services/tts next to te
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -118,4 +119,5 @@ for test in (encode_refuses_a_manifest_that_names_a_neighbouring_file, encode_re
              delete_refuses_an_id_put_would_refuse):
     test()
     print(test.__name__, "ok")
+shutil.rmtree(root)
 print("VOICE ENCODE OK")
