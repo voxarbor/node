@@ -53,7 +53,7 @@ jobs:
         env:
           NODE_MINISIGN_KEY: "${{ secrets.NODE_MINISIGN_KEY }}"
           # its public half, the one built into VoxArbor Desktop: a release signed with another key is not uploaded
-          NODE_MINISIGN_PUBKEY: REPLACE_ME
+          NODE_MINISIGN_PUBKEY: RWTpHAnfVcoZoyHXTsJJ18hss0Yb+l5EEbJpvafy8YANdsOzx0r15JT0
         run: |
           [ -n "$NODE_MINISIGN_KEY" ] || { echo "secret NODE_MINISIGN_KEY is empty" >&2; exit 1; }
           sudo apt-get update -qq && sudo apt-get install -y -qq minisign
