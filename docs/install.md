@@ -29,6 +29,8 @@ sh install.sh --coordinator https://<координатор> --join <код>
 `cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json --certificate-oidc-issuer
 https://token.actions.githubusercontent.com --certificate-identity
 https://github.com/voxarbor/node/.github/workflows/release.yml@refs/tags/<тег>` (файл бандла лежить у тому самому релізі).
+Для VoxArbor Desktop у релізі є ще `voxarbor-node-src-<тег>.zip` (код сервісів, рядок у `SHA256SUMS`) і
+`SHA256SUMS.minisig` (підпис minisign того самого списку).
 
 ### Параметри
 

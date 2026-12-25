@@ -38,14 +38,29 @@ jobs:
           chmod -R u=rwX,go=rX diarize-models && ls -lR diarize-models
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2026-01-01 00:00:00' -cf - diarize-models | gzip -n > "diarize-models-$GITHUB_REF_NAME.tgz"
           rm -rf diarize-models && echo "DIARIZE_TGZ=diarize-models-$GITHUB_REF_NAME.tgz" >> "$GITHUB_ENV"
+      # VoxArbor Desktop takes the services' code from this file, not from GitHub's own archive (nothing signs that)
+      - name: source archive (voxarbor-node-src-<tag>.zip)
+        run: |
+          git archive --format=zip --prefix="node-$GITHUB_REF_NAME/" -o "voxarbor-node-src-$GITHUB_REF_NAME.zip" HEAD
+          echo "SRC_ZIP=voxarbor-node-src-$GITHUB_REF_NAME.zip" >> "$GITHUB_ENV"
       - name: installer and SHA256SUMS (what install.sh checks; docs/install.md shows how to verify by hand)
         run: |
           cp .env.example env.example
-          sha256sum install.sh compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example "$OPUS_TGZ" "$DIARIZE_TGZ" > SHA256SUMS && cat SHA256SUMS
+          sha256sum install.sh compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example "$OPUS_TGZ" "$DIARIZE_TGZ" "$SRC_ZIP" > SHA256SUMS && cat SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      # VoxArbor Desktop has no cosign: it checks this signature with the public key built into it
+      - name: minisign signature of SHA256SUMS (SHA256SUMS.minisig, trusted comment = the tag)
+        env: { NODE_MINISIGN_KEY: "${{ secrets.NODE_MINISIGN_KEY }}" }
+        run: |
+          [ -n "$NODE_MINISIGN_KEY" ] || { echo "secret NODE_MINISIGN_KEY is empty" >&2; exit 1; }
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          key=$(mktemp) && trap 'rm -f "$key"' EXIT   # mktemp: mode 0600
+          printf '%s\n' "$NODE_MINISIGN_KEY" > "$key"
+          minisign -S -s "$key" -t "$GITHUB_REF_NAME" -m SHA256SUMS
       - name: release assets
         env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Опис релізу буде додано."
           gh release upload "$TAG" compose.yaml compose.gpu.yaml Caddyfile prune.sh manifest.json manifest.json.sigstore.json \
-            install.sh env.example SHA256SUMS SHA256SUMS.sigstore.json "$OPUS_TGZ" "$DIARIZE_TGZ" --clobber
+            install.sh env.example SHA256SUMS SHA256SUMS.sigstore.json SHA256SUMS.minisig "$OPUS_TGZ" "$DIARIZE_TGZ" \
+            "$SRC_ZIP" --clobber

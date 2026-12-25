@@ -4,6 +4,7 @@
 #  - Dockerfiles fetch sherpa models from our release copy
 #  - .github/release_manifest.py refuses a release whose v<tag> image is not the build of the tagged commit
 #  - every action of the workflows is pinned by its commit (a moved tag would run in the job that signs releases)
+#  - the release has the services' source zip in SHA256SUMS and uploads the minisign signature (VoxArbor Desktop)
 #  - the default image tags in compose.yaml, compose.gpu.yaml, .env.example follow VERSION
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,6 +46,16 @@ echo "Dockerfiles: models from voxarbor/node releases ok"
 uses=$(grep -hE '^[ -]*uses:' "$ROOT"/.github/workflows/*.yml) || fail "no uses: found in the workflows"
 bad=$(echo "$uses" | grep -vE 'uses: [A-Za-z0-9._/-]+@[0-9a-f]{40} +# v[0-9.]+$') && fail "actions not pinned by commit: $bad"
 echo "workflows: actions pinned by commit ok"
+# ---------- VoxArbor Desktop: signed source zip ----------
+rel="$ROOT/.github/workflows/release.yml"
+grep -q 'SRC_ZIP=voxarbor-node-src-\$GITHUB_REF_NAME\.zip' "$rel" || fail "release.yml: no source zip"
+grep -q 'sha256sum .*"\$SRC_ZIP" > SHA256SUMS' "$rel" || fail "release.yml: the source zip is not in SHA256SUMS"
+grep -q 'minisign -S .*-t "\$GITHUB_REF_NAME" -m SHA256SUMS' "$rel" || fail "release.yml: SHA256SUMS is not signed with the tag"
+upload=$(sed -n '/gh release upload/,/--clobber/p' "$rel")
+for f in SHA256SUMS.minisig '"$SRC_ZIP"'; do
+  case "$upload" in *"$f"*) ;; *) fail "release.yml: $f is not uploaded" ;; esac
+done
+echo "release.yml: signed source zip ok"
 # ---------- the default image tags (nodes without VOXARBOR_NODE_TAG in .env) are the release in VERSION ----------
 want="v$(cat "$ROOT/VERSION")"
 for f in compose.yaml compose.gpu.yaml .env.example; do
