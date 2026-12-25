@@ -51,6 +51,11 @@ rel="$ROOT/.github/workflows/release.yml"
 grep -q 'SRC_ZIP=voxarbor-node-src-\$GITHUB_REF_NAME\.zip' "$rel" || fail "release.yml: no source zip"
 grep -q 'sha256sum .*"\$SRC_ZIP" > SHA256SUMS' "$rel" || fail "release.yml: the source zip is not in SHA256SUMS"
 grep -q 'minisign -S .*-t "\$GITHUB_REF_NAME" -m SHA256SUMS' "$rel" || fail "release.yml: SHA256SUMS is not signed with the tag"
+before=$(sed '/gh release upload/q' "$rel")   # what runs before anything is uploaded
+for line in 'NODE_MINISIGN_PUBKEY: ' 'signed=$(minisign -V -Q -P "$NODE_MINISIGN_PUBKEY" -m SHA256SUMS)' \
+            '[ "$signed" = "$GITHUB_REF_NAME" ] || {'; do
+  case "$before" in *"$line"*) ;; *) fail "release.yml: the signature is not verified before the upload ($line)" ;; esac
+done
 upload=$(sed -n '/gh release upload/,/--clobber/p' "$rel")
 for f in SHA256SUMS.minisig '"$SRC_ZIP"'; do
   case "$upload" in *"$f"*) ;; *) fail "release.yml: $f is not uploaded" ;; esac

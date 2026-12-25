@@ -50,13 +50,19 @@ jobs:
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
       # VoxArbor Desktop has no cosign: it checks this signature with the public key built into it
       - name: minisign signature of SHA256SUMS (SHA256SUMS.minisig, trusted comment = the tag)
-        env: { NODE_MINISIGN_KEY: "${{ secrets.NODE_MINISIGN_KEY }}" }
+        env:
+          NODE_MINISIGN_KEY: "${{ secrets.NODE_MINISIGN_KEY }}"
+          # its public half, the one built into VoxArbor Desktop: a release signed with another key is not uploaded
+          NODE_MINISIGN_PUBKEY: REPLACE_ME
         run: |
           [ -n "$NODE_MINISIGN_KEY" ] || { echo "secret NODE_MINISIGN_KEY is empty" >&2; exit 1; }
           sudo apt-get update -qq && sudo apt-get install -y -qq minisign
           key=$(mktemp) && trap 'rm -f "$key"' EXIT   # mktemp: mode 0600
           printf '%s\n' "$NODE_MINISIGN_KEY" > "$key"
           minisign -S -s "$key" -t "$GITHUB_REF_NAME" -m SHA256SUMS
+          # -Q: prints only the trusted comment, and only of a good signature
+          signed=$(minisign -V -Q -P "$NODE_MINISIGN_PUBKEY" -m SHA256SUMS)
+          [ "$signed" = "$GITHUB_REF_NAME" ] || { echo "SHA256SUMS.minisig: not signed for $GITHUB_REF_NAME" >&2; exit 1; }
       - name: release assets
         env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }
         run: |
