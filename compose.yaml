@@ -198,7 +198,8 @@ services:
     image: ${REGISTRY:-ghcr.io/voxarbor}/node-models-opus:${OPUS_MODELS_TAG:-4}
     environment:
       OPUS_MODELS_TAG: ${OPUS_MODELS_TAG:-4}
-    command: ["sh", "-c", "v=$$(cat /cache/opus-mt/.models-version 2>/dev/null); if [ \"$$v\" = \"$$OPUS_MODELS_TAG\" ]; then echo \"opus models $$v present\"; else mkdir -p /cache/opus-mt && rm -f /cache/opus-mt/.models-version && cp -r /models/opus-mt/. /cache/opus-mt/ && touch /cache/opus-mt/.complete && echo \"$$OPUS_MODELS_TAG\" > /cache/opus-mt/.models-version && chown -R 65534:65534 /cache/opus-mt && echo \"opus models $$OPUS_MODELS_TAG installed\"; fi"]
+    # the volume's root too: this container makes a new volume, as root, and translate (nobody) downloads into it
+    command: ["sh", "-c", "chown 65534:65534 /cache; v=$$(cat /cache/opus-mt/.models-version 2>/dev/null); if [ \"$$v\" = \"$$OPUS_MODELS_TAG\" ]; then echo \"opus models $$v present\"; else mkdir -p /cache/opus-mt && rm -f /cache/opus-mt/.models-version && cp -r /models/opus-mt/. /cache/opus-mt/ && touch /cache/opus-mt/.complete && echo \"$$OPUS_MODELS_TAG\" > /cache/opus-mt/.models-version && chown -R 65534:65534 /cache/opus-mt && echo \"opus models $$OPUS_MODELS_TAG installed\"; fi"]
     volumes:
       - translate-cache:/cache
     restart: "no"

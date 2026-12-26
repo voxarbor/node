@@ -135,7 +135,7 @@ EOF
 mkdir -p "$T/opus/cache/opus-mt/en" "$T/opus/models/opus-mt/en" "$T/opusbin"
 echo old > "$T/opus/cache/opus-mt/en/model.bin"; echo 3 > "$T/opus/cache/opus-mt/.models-version"
 echo new > "$T/opus/models/opus-mt/en/model.bin"
-printf '#!/bin/sh\nexit 0\n' > "$T/opusbin/chown"   # the test may run without root
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$T/opus/chowned" > "$T/opusbin/chown"   # the test may run without root
 printf '#!/bin/sh\n: > "%s"\nexit 1\n' "$T/opus/cache/opus-mt/en/model.bin" > "$T/opusbin/cp"   # a full disk
 chmod +x "$T/opusbin/"*
 opus() { PATH="$T/opusbin:$PATH" OPUS_MODELS_TAG="$1" sh "$T/init-opus.sh"; }
@@ -145,6 +145,7 @@ rm "$T/opusbin/cp"
 opus 3 >/dev/null || fail "init-opus: the copy failed"   # e.g. rolled back to the release with the old models
 [ "$(cat "$T/opus/cache/opus-mt/en/model.bin" "$T/opus/cache/opus-mt/.models-version" | tr '\n' ' ')" = "new 3 " ] || fail "init-opus: models not copied again"
 opus 3 | grep -q "opus models 3 present" || fail "init-opus: copied the same version again"
+grep -qx "65534:65534 /cache" "$T/opus/chowned" || fail "init-opus: the new volume stays root's: translate cannot download punctuation"
 echo "init-opus: a copy cut off half-way is done again ok"
 
 # ---------- 2. uninstall: --dry-run touches nothing; odd folders are refused ----------
