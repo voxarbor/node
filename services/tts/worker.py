@@ -32,8 +32,13 @@ LILTTS_DIR = os.environ.get("LILTTS_DIR", "/opt/liltts")  # liltts.pt, pinned at
 # Saganaki22/FireRedTTS3-ComfyUI; it exists only with FIRERED_COMFY_URL (Desktop sets it and adds it to TTS_ENGINES).
 FIRERED_URL = os.environ.get("FIRERED_COMFY_URL", "").rstrip("/")
 _KNOWN = ("holos", "liltts", "styletts2") + (("fireredtts3",) if FIRERED_URL else ())
-ENGINES = tuple(e for e in os.environ.get("TTS_ENGINES", "holos,liltts").replace(" ", "").split(",") if e in _KNOWN) or ("holos",)
+# LILTTS=off (the owner's opt-out, install.sh --no-liltts) wins over TTS_ENGINES: nothing takes its place, a node that
+# had liltts alone has no engine
+_wanted = tuple(e for e in os.environ.get("TTS_ENGINES", "holos,liltts").replace(" ", "").split(",") if e in _KNOWN)
+ENGINES = tuple(e for e in _wanted or ("holos",) if e != "liltts" or os.environ.get("LILTTS", "").lower() != "off")
 DEFAULT_ENGINE = os.environ.get("TTS_DEFAULT_ENGINE", "holos")
+if ENGINES and DEFAULT_ENGINE not in ENGINES:
+    DEFAULT_ENGINE = ENGINES[0]
 # Favorite voices per engine, in order (the first is the default): "alias=Voice;alias=Voice;...".
 # voice="male"/"male2"/"female"/... picks them; omitted = "male".
 def _favorites(env: str, default: str) -> dict[str, str]:

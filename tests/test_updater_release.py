@@ -626,6 +626,10 @@ again.p, again.cache = n.p, n.cache
 look(again, 1000)
 look(again, 1000)
 assert "TTS_ENGINES=holos" in env_of(n) and not done_cmds, (env_of(n), done_cmds)
+n = engines_node(HOLOS + "LILTTS=off\n")              # switched off: the step neither needs nor touches it
+look(n)
+look(n, upd.WINDOW_S)
+assert env_of(n) == "NODE_TOKEN=x\nLILTTS=off\n", env_of(n)
 for word in ("up -d", "config --services"):            # compose fails once: the line stays and it is tried again
     n = engines_node(HOLOS)
     fail_once[:] = [word]

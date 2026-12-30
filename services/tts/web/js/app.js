@@ -38,7 +38,7 @@ function showShell() {
 
 /** Load the models in the background (cold start ~25 s) so the first «Озвучити» does not wait. */
 const lastWarm = {};
-export function warmup(engine = settings.load().engine || 'holos') {
+export function warmup(engine = settings.load().engine || '') {
   if (!loggedIn || Date.now() - (lastWarm[engine] || 0) < 60000) return;
   lastWarm[engine] = Date.now();
   api(`/v1/warmup?engine=${encodeURIComponent(engine)}`, { method: 'POST' })

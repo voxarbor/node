@@ -145,7 +145,15 @@ Installers before the LilTTS release copied `TTS_ENGINES=holos` from `.env.examp
 new default (`holos,liltts`) off. The new updater removes a `.env` value that is exactly `holos`, once (marker
 `.updater/engines-default`): after `WINDOW_S` of quiet it recreates `tts` with the new default, then removes the line
 (a failed step is retried). Any other value, and a `TTS_ENGINES` written
-after that, stays. With `UPDATER_MODE=off` nothing is changed. A release file of `.env.example` must keep
+after that, stays. With `UPDATER_MODE=off` nothing is changed.
+
+`LILTTS=off` in `.env` switches LilTTS off whatever `TTS_ENGINES` says. It is the owner's line: updates keep it, the
+step above neither needs nor touches it. On an installed node:
+```
+cd ~/voxarbor-node && sed -i '/^LILTTS=/d' .env && sed -i '$a LILTTS=off' .env && docker compose up -d   # off
+cd ~/voxarbor-node && sed -i '/^LILTTS=/d' .env && docker compose up -d                                        # on
+```
+An update never adds the voice service to a light node installed without it: run `install.sh --light` again. A release file of `.env.example` must keep
 `TTS_ENGINES` commented out.
 
 ## Reported in /capabilities (node-info reads `status.json`, read-only)

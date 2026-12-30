@@ -352,6 +352,8 @@ def _validate(req: SpeechRequest, max_chars: int = MAX_CHARS, formats=FORMATS) -
         raise HTTPException(422, "text is required")
     if len(text) > max_chars:
         raise HTTPException(413, f"text longer than {max_chars} characters")
+    if not worker.ENGINES:
+        raise HTTPException(422, "no voice model is enabled on this node (LILTTS=off)")
     engine = (req.engine or worker.DEFAULT_ENGINE).lower()
     if req.model not in ("multi", "single"):  # models system: "model" names the model, which is the engine here
         if req.model not in worker.ENGINES:
@@ -672,7 +674,8 @@ def voices_info() -> dict:
         e["settings"] = worker.LILTTS_SETTINGS
     if "styletts2" in engines:
         engines["styletts2"]["models"] = {"multi": "the voices above", "single": "one male narrator (voice ignored)"}
-    return {"default_engine": worker.DEFAULT_ENGINE, "default_voice": engines[worker.DEFAULT_ENGINE]["default"],
+    return {"default_engine": worker.DEFAULT_ENGINE if engines else None,
+            "default_voice": engines[worker.DEFAULT_ENGINE]["default"] if engines else None,
             "stress": worker.STRESS, "engines": engines}
 
 
@@ -720,11 +723,18 @@ def vector_sha256(vector: list[float]) -> str:
     return hashlib.sha256(struct.pack(f"<{len(vector)}f", *vector)).hexdigest()
 
 
+def _need_holos() -> None:
+    if "holos" not in worker.ENGINES:
+        raise HTTPException(409, "model holos is not enabled on this node")
+
+
 @app.post("/v1/voices/encode", dependencies=[Depends(auth)])
 async def voices_encode(request: Request, audio: UploadFile = File(...)) -> dict:
     """Reference recording (any format ffmpeg reads, 3 s .. 50 MB) -> {vector, sha256, model, duration_s, warnings}.
     Nothing is stored: the audio is deleted when the vector is ready, the vector lives only in the reply."""
     import tempfile
+
+    _need_holos()
 
     with tempfile.TemporaryDirectory(prefix="enc-") as tmp:
         src, wav = os.path.join(tmp, "in"), os.path.join(tmp, "ref.wav")
@@ -798,6 +808,7 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
     if req.model == "liltts":
         raise HTTPException(422, "model liltts takes no custom voices: voice Boyd (male) or Siren (female)")
     if req.model == "holos":
+        _need_holos()
         if req.vector is None:
             raise HTTPException(422, "model holos: vector is required")
         if vector_sha256(req.vector) != req.sha256:
@@ -846,7 +857,7 @@ async def voices_custom_delete(voice_id: str) -> dict:
 @app.get("/v1/voices/custom", dependencies=[Depends(auth)])
 async def voices_custom_list() -> dict:
     """{voices: {id: {name, gender, sha256, consent_ref, created}}} without the vectors (cheap: for /capabilities)."""
-    return {"zero_shot": True, "finetune": False,
+    return {"zero_shot": "holos" in worker.ENGINES, "finetune": False,
             "voices": {k: {**{f: v.get(f) for f in ("name", "gender", "sha256", "consent_ref", "created")},
                            "model": v.get("model", "holos")} for k, v in worker.custom_voices().items()}}
 
@@ -929,6 +940,8 @@ async def _fit(pcm: bytes, req: SpeechRequest, speak, engine: str) -> tuple[byte
 @app.post("/v1/warmup", dependencies=[Depends(auth)])
 async def warmup(engine: str | None = None) -> dict:
     """Start loading the models in the background (cold start ~25 s); returns at once."""
+    if not worker.ENGINES:
+        return {"loaded": False, "engine": None}
     engine = engine if engine in worker.ENGINES else worker.DEFAULT_ENGINE
     ln = lane(engine)
     idle = lambda: ln.warming is None or ln.warming.done()

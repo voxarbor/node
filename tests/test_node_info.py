@@ -106,4 +106,20 @@ assert (m["liltts"]["revision"], m["liltts"]["license"], m["liltts"]["settings"]
 assert m["liltts"]["device"] == "cuda" and 0 < m["liltts"]["vram_gb"] <= 1.0 and m["liltts"]["available"] is True, m
 assert {x["id"] for x in ni.models({"tts": dict(tts, engines={"holos": {}})})} == {"holos"}
 assert {x["id"] for x in ni.models({"tts": {k: v for k, v in tts.items() if k != "liltts"}})} == {"holos"}
+# a node with liltts alone, or with no voice model at all, is never said to be Holos, also before its voice list is in
+assert {x["id"] for x in ni.models({"tts": dict(tts, engines={"liltts": {}})})} == {"liltts"}
+assert ni.models({"tts": dict(tts, engines={})}) == []
+bare = {k: v for k, v in tts.items() if k != "engines"}
+assert {x["id"] for x in ni.models({"tts": dict(bare, engine_queues={"liltts": {}})})} == {"liltts"}
+ni.IMAGES = {"tts": ""}
+for eng, want in ((["liltts"], "liltts"), ([], None), (["holos", "liltts"], "holos")):
+    health = {"status": "ok", "engine_queues": {e: {} for e in eng}, "model_info": {"holos_revision": "a" * 40},
+              **({"liltts": lt} if "liltts" in eng else {})}
+    ni.get = lambda url, auth=True, timeout=5: health if url.endswith("/health") else {"text": "", "voices": {}}
+    e = ni._probe("tts", "http://tts", {"tts": {"engines": {x: {} for x in eng}}})
+    assert e["engine"] == want, (eng, e["engine"])
+    if want == "liltts":
+        assert e["model"].startswith("LilTTS") and e["model_revision"] == "b646ae3a5de2", e
+    if want is None:
+        assert e["model"] is None, e
 print("liltts model ok")

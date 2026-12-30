@@ -252,7 +252,9 @@ def models(services: dict) -> list[dict]:
 
     tts = services.get("tts") or {}
     if "available" in tts:
-        engines = tts.get("engines") or {"holos": {}}
+        engines = tts.get("engines")  # from its voice list; {}: it has none. Not read yet: its health's queues
+        if engines is None:
+            engines = tts.get("engine_queues", {"holos": {}})
         if "holos" in engines:
             add("holos", "tts", "holos", "tts", tts, at("patriotyk/HolosTTS", tts.get("model_revision")), "mit")
         lt = tts.get("liltts")  # tts 0.15+: its revision and settings schema
@@ -350,6 +352,12 @@ def _probe(name: str, url: str, st: dict) -> dict:
                 s["fireredtts3"] = h["fireredtts3"]
             s["perf"] = h.get("perf")   # audio seconds synthesized per second of work, last hour
             s.update(jobs=h.get("jobs"), **{k: v for k, v in st.get("tts", {}).items()})
+            engines = s.get("engines", h.get("engine_queues"))
+            if engines is not None and "holos" not in engines:  # a light node (liltts alone) or nothing on
+                lt = h.get("liltts") or {}
+                on = "liltts" in engines
+                s.update(engine="liltts" if on else None, model="LilTTS (skypro1111/liltts), PyTorch" if on else None,
+                         model_revision=lt.get("revision", "").rpartition("@")[2] or None if on else None)
             try:  # lets a coordinator check cheaply that this node's stress lexicon matches its source
                 lex = get(f"{url}/v1/lexicon", timeout=5)["text"]
                 s["lexicon_sha256"] = hashlib.sha256(lex.encode("utf-8")).hexdigest()

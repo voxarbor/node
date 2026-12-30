@@ -2,7 +2,8 @@
 # VoxArbor Node installer for Linux and WSL — https://github.com/voxarbor/node (docs/install.md explains every step).
 #
 #   sh install.sh --coordinator https://<coordinator> --join <code> [--name NAME] [--services tts,stt,diarize,fetch]
-#                 [--gpu auto|off] [--mode normal|gentle] [--dry-run] [--uninstall [--yes]] [--help]
+#                 [--gpu auto|off] [--mode normal|gentle] [--light] [--no-liltts|--liltts] [--dry-run]
+#                 [--uninstall [--yes]] [--help]
 #
 # Trust: the release's SHA256SUMS and manifest.json are verified with cosign (signed by this repository's release
 # workflow); the node files are checked against SHA256SUMS; every image is pulled by the digest the signed manifest
@@ -32,8 +33,11 @@ usage() {
                         Переклад працює завжди. fetch — завантаження з YouTube з IP цього ПК.
   --gpu auto|off        auto: відеокарта NVIDIA, якщо Docker її бачить (типово); off: лише процесор
   --mode normal|gentle  gentle — економний режим: одна задача за раз, половина потоків
-  --light               легкий вузол: лише переклад і пунктуація (без tts, stt, diarize, fetch), до 4 потоків
-                        і 4 ГБ пам'яті. Такий вузол координатор приймає лише від адміністратора
+  --light               легкий вузол: переклад, пунктуація й озвучення LilTTS (без stt, diarize, fetch і
+                        відеокарти): переклад до 4 потоків і 4 ГБ пам'яті, озвучення до 4 потоків і 3 ГБ.
+                        Такий вузол координатор приймає лише від адміністратора
+  --no-liltts           без моделі озвучення LilTTS (LILTTS=off у .env; з --light: лише переклад)
+  --liltts              знову увімкнути LilTTS. Без обох параметрів лишається, як було
   --dry-run             лише перевірити параметри, нічого не змінюючи
   --uninstall [--yes]   повністю видалити вузол: контейнери, томи з моделями, образи, теку ~/voxarbor-node
   --help                ця довідка
@@ -44,7 +48,7 @@ HELP
 }
 
 # ---------- 1. parameters ----------
-JOIN=""; NAME=""; WANT="tts,stt,diarize"; GPU_MODE="auto"; MODE=""; DRY=""; UNINSTALL=""; YES=""; LIGHT=""
+JOIN=""; NAME=""; WANT="tts,stt,diarize"; GPU_MODE="auto"; MODE=""; DRY=""; UNINSTALL=""; YES=""; LIGHT=""; LT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --join) [ $# -ge 2 ] || die "--join: потрібен код"; JOIN="$2"; shift ;;
@@ -61,6 +65,8 @@ while [ $# -gt 0 ]; do
     --mode=*) MODE="${1#--mode=}" ;;
     --dry-run) DRY=1 ;;
     --light) LIGHT=1 ;;
+    --no-liltts) LT=off ;;
+    --liltts) LT=on ;;
     --uninstall) UNINSTALL=1 ;;
     --yes|-y) YES=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -104,9 +110,15 @@ if [ -n "$UNINSTALL" ]; then
   exit 0
 fi
 
-# --light: translation only (e.g. next to the coordinator on a server); the coordinator decides at enroll whether a
-# node like that is allowed (only nodes the admin added), the node just reports its services honestly
-[ -z "$LIGHT" ] || { WANT=""; GPU_MODE=off; }
+# LilTTS off: asked now, or LILTTS=off kept in the installed node's .env (the last line counts, as for compose)
+LT_OFF=""
+if [ "$LT" = off ]; then LT_OFF=1
+elif [ -z "$LT" ] && [ -f "$DIR/.env" ]; then
+  [ "$(sed -n 's/^LILTTS=//p' "$DIR/.env" | tail -n 1 | sed 's/[[:space:]]#.*//' | tr -d "\"' \t\r" | tr 'OF' 'of')" != off ] || LT_OFF=1
+fi
+# --light: translation and the LilTTS voice (e.g. next to the coordinator on a server), CPU only; the coordinator decides
+# at enroll whether a node like that is allowed (only nodes the admin added), the node just reports its services honestly
+if [ -n "$LIGHT" ]; then WANT=""; [ -n "$LT_OFF" ] || WANT=tts; GPU_MODE=off; fi
 SERVICES="translate"; OFF=""; FETCH=""; HEAVY=0
 for s in $(echo "$WANT" | tr ',' ' '); do
   case "$s" in
@@ -200,6 +212,11 @@ for f in $FILES; do   # each file must match its line in the signed SHA256SUMS
   curl -fsSL "$BASE/$f" -o "$f" || die "не вдалося завантажити $f"
   grep -q "^$(sha256sum "$f" | cut -d' ' -f1)  $f\$" SHA256SUMS || die "$f: контрольна сума не збігається"
 done
+# a release from before LilTTS knows no such engine: its voice service would be Holos, too big for a light node
+if [ -n "$LIGHT" ] && [ -z "$LT_OFF" ] && ! grep -q LILTTS compose.yaml; then
+  say "реліз $TAG ще без LilTTS: легкий вузол ставиться лише з перекладом"
+  SERVICES=translate; OFF=" tts stt diarize"; LT_OFF=1
+fi
 chmod 755 prune.sh
 chmod 644 compose.yaml Caddyfile env.example SHA256SUMS manifest.json; [ -z "$GPU" ] || chmod 644 compose.gpu.yaml
 
@@ -216,7 +233,16 @@ setenv() {  # KEY VALUE: replace or add one line; .env.new is created 0600 (umas
 keepenv() {  # KEY VALUE: as setenv, but a value the installed node already has stays (its owner may have changed it)
   if [ -z "$OLD" ] || ! grep -q "^$1=[^[:space:]#]" .env; then setenv "$1" "$2"; fi
 }
+dropenv() {  # KEY VALUE: the line goes when it still says VALUE
+  [ "$(sed -n "s/^$1=//p" .env | tail -n 1)" != "$2" ] || setenv "$1" ""
+}
 setenv NODE_TOKEN "$TOKEN"
+[ "$LT" != off ] || setenv LILTTS off; [ "$LT" != on ] || setenv LILTTS ""
+t=4; [ "$N" -ge 4 ] || t=$N   # what a light node's services get at most: it shares its machine
+if [ -z "$LIGHT" ] && grep -q '^NODE_LIGHT=1' .env; then   # a light node made a full one: the defaults below apply again
+  dropenv TTS_ENGINES liltts; dropenv TTS_DEFAULT_ENGINE liltts; dropenv TTS_MEM 3g
+  dropenv TTS_CPUS "$t"; dropenv TTS_THREADS "$t"; setenv NODE_LIGHT ""
+fi
 if [ -n "$PORT" ]; then setenv GATEWAY_PORT "127.0.0.1:$PORT"; else keepenv GATEWAY_PORT 127.0.0.1:8790; fi   # local only: the node dials out
 setenv COORDINATOR_URL "$COORD";         setenv NODE_JOIN_CODE "$JOIN";          setenv NODE_NAME "$NAME"
 setenv VOXARBOR_NODE_TAG "$TAG";         setenv NODE_SERVICES "$SERVICES"
@@ -227,8 +253,13 @@ for s in STT TTS TRANSLATE DIARIZE; do
   [ "${have:-0}" -le "$N" ] || setenv "${s}_CPUS" "$N"   # Docker does not start a service with more cores than there are
 done
 if [ -n "$LIGHT" ]; then   # a light node shares its machine: translation gets at most 4 threads / 4 cores / 4 GB
-  t=4; [ "$N" -ge 4 ] || t=$N
   setenv TRANSLATE_THREADS "$t"; setenv TRANSLATE_CPUS "$t"; setenv TRANSLATE_MEM 4g
+  if [ -z "$LT_OFF" ]; then   # its voice: LilTTS alone, bounded. Set once (over the installer's own earlier lines),
+    if grep -q '^NODE_LIGHT=1' .env; then set_light=keepenv; else set_light=setenv; fi   # then the owner's
+    $set_light TTS_ENGINES liltts; $set_light TTS_DEFAULT_ENGINE liltts
+    $set_light TTS_CPUS "$t"; $set_light TTS_THREADS "$t"; $set_light TTS_MEM 3g
+    setenv NODE_LIGHT 1
+  fi
 fi
 # only the word fetch is the installer's: other profiles (gen) stay
 others=$(sed -n 's/^COMPOSE_PROFILES=//p' .env | tail -n 1 | sed 's/[[:space:]]#.*//' | tr -d "\"' \t\r" | tr ',' '\n' | grep -vx -e fetch -e '' | paste -sd, -)

@@ -201,7 +201,7 @@ function names(panel) {
     const play = h('button', { class: 'icon-btn bordered', type: 'button', 'aria-label': `Прослухати ${item.word}`, title: 'Прослухати' }, icon('play'));
     play.addEventListener('click', () => {
       const s = settings.load();
-      preview({ engine: s.engine || 'holos', voice: s.voice, model: s.model, text: input.value || item.word, btn: play });
+      preview({ engine: s.engine || undefined, voice: s.voice, model: s.model, text: input.value || item.word, btn: play });
     });
     const add = btn('', { cls: 'btn small' });
     let current = saved;

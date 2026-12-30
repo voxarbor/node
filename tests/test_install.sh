@@ -122,8 +122,60 @@ out=$(again --services tts,stt,diarize)
 [ "$(baks)" = 1 ] && grep -q "mem_limit: 10g" "$T"/node2/compose.override.yaml.bak-* || fail "the owner's override was lost: $out"
 echo "$out" | grep -q "compose.override.yaml збережено" || fail "not a word about the saved override: $out"
 [ ! -e "$T/node2/compose.override.yaml" ] || fail "the owner's override is still in force"
-rm "$T/bin/nproc"
 echo "reinstall: port, profiles, mode, threads and cores kept, explicit choices win, the owner's override saved ok"
+
+# ---------- 1e. --light carries liltts (bounded, kept on reinstall); --no-liltts / --liltts switch it ----------
+get() { sed -n "s/^$1=//p" "$T/node2/.env" | tail -n 1; }
+no() { grep -q "^$1=" "$T/node2/.env" && fail "$2: $(grep "^$1=" "$T/node2/.env") in .env"; return 0; }
+offs() { sed -n 's/^  \([a-z-]*\): { scale: 0.*/\1/p' "$T/node2/compose.override.yaml" | paste -sd, -; }
+rm -rf "$T/node2"
+out=$(again --light)
+for l in NODE_SERVICES=translate,tts TTS_ENGINES=liltts TTS_DEFAULT_ENGINE=liltts TTS_CPUS=4 TTS_THREADS=4 TTS_MEM=3g \
+         TRANSLATE_CPUS=4 TRANSLATE_MEM=4g COMPOSE_FILE=; do
+  case "$l" in COMPOSE_FILE=) no COMPOSE_FILE "a light node is CPU only" ;; *) has "$l" "fresh --light" ;; esac
+done
+[ "$(offs)" = stt,init-stt,diarize ] || fail "--light: services off: $(offs)"
+sed -i -e 's/^TTS_CPUS=.*/TTS_CPUS=2/' -e 's/^TTS_MEM=.*/TTS_MEM=5g/' "$T/node2/.env"
+again --light >/dev/null
+has TTS_CPUS=2 "a person's change survives a reinstall"; has TTS_MEM=5g "a person's change survives a reinstall"
+# off: today's light node; kept by a reinstall that says nothing; back with --liltts
+again --light --no-liltts >/dev/null
+has LILTTS=off "--no-liltts"; has NODE_SERVICES=translate "--light --no-liltts"
+[ "$(offs)" = tts,stt,init-stt,diarize ] || fail "--light --no-liltts: services off: $(offs)"
+again --light >/dev/null
+has LILTTS=off "a reinstall keeps it off"; has NODE_SERVICES=translate "a reinstall keeps it off"
+again --light --liltts >/dev/null
+no LILTTS "--liltts"; has NODE_SERVICES=translate,tts "--liltts"; has TTS_CPUS=2 "--liltts keeps the change"
+# a light node made a full one is not left with the light node's voice service
+again --services tts,stt >/dev/null
+for k in TTS_ENGINES TTS_DEFAULT_ENGINE; do no $k "light made full"; done
+has NODE_SERVICES=translate,tts,stt "light made full"
+rm -rf "$T/node2"
+again --light --no-liltts >/dev/null   # a fresh one: exactly the light node of before, plus the one line
+has LILTTS=off "fresh --light --no-liltts"; has NODE_SERVICES=translate "fresh"; has TTS_CPUS=8 "fresh"; has TTS_THREADS=2 "fresh"
+for k in TTS_ENGINES TTS_DEFAULT_ENGINE TTS_MEM; do no $k "--light --no-liltts"; done
+# a light node installed before liltts (its .env carries the old .env.example line) gets it by running the installer
+printf 'NODE_TOKEN=%032d\nTTS_ENGINES=holos\nTTS_CPUS=8\nTTS_THREADS=2\nNODE_SERVICES=translate\n' 1 > "$T/node2/.env"
+again --light >/dev/null
+has TTS_ENGINES=liltts "old light node"; has TTS_DEFAULT_ENGINE=liltts "old light node"; has TTS_CPUS=4 "old light node"
+has TTS_MEM=3g "old light node"; has NODE_SERVICES=translate,tts "old light node"
+# a full node: --no-liltts / --liltts
+rm -rf "$T/node2"
+again --services tts,stt --no-liltts >/dev/null; has LILTTS=off "full --no-liltts"
+again --services tts,stt >/dev/null; has LILTTS=off "a reinstall keeps it off"; no TTS_DEFAULT_ENGINE "full node"
+again --services tts,stt --liltts >/dev/null; no LILTTS "full --liltts"
+# a release from before liltts: its compose would run Holos in the light node's voice service, so --light stays as it was
+cp "$T/rel/compose.yaml" "$T/compose.keep"; cp "$T/rel/SHA256SUMS" "$T/sums.keep"
+sed -i '/LILTTS/d' "$T/rel/compose.yaml"
+(cd "$T/rel" && sha256sum compose.yaml compose.gpu.yaml Caddyfile prune.sh env.example > SHA256SUMS)
+rm -rf "$T/node2"; out=$(again --light)
+has NODE_SERVICES=translate "old release"; [ "$(offs)" = tts,stt,init-stt,diarize ] || fail "old release: $(offs)"
+echo "$out" | grep -q "LilTTS" || fail "old release: not a word about LilTTS: $out"
+cp "$T/compose.keep" "$T/rel/compose.yaml"; cp "$T/sums.keep" "$T/rel/SHA256SUMS"
+rm "$T/bin/nproc"
+sh "$ROOT/install.sh" --dry-run --light --coordinator https://c.example --join x | grep -q "translate,tts" || fail "--light dry run"
+sh "$ROOT/install.sh" --dry-run --light --no-liltts --coordinator https://c.example --join x | grep -q "сервіси translate," || fail "--light --no-liltts dry run"
+echo "liltts: light node gets it bounded, choices kept, --no-liltts is the old light node ok"
 
 # ---------- 1d. init-opus: a copy cut off half-way leaves no version, so the next run copies again ----------
 python3 - "$ROOT/compose.yaml" "$T/opus" > "$T/init-opus.sh" <<'EOF'

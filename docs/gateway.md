@@ -335,6 +335,13 @@ Model `liltts` (skypro1111/liltts; code Apache-2.0, weights MIT, see NOTICE): a 
 24 kHz, inside the node-tts images, on by default beside `holos` (`TTS_ENGINES=holos,liltts`; `TTS_DEFAULT_ENGINE`
 stays `holos`). It runs in the same worker and queue as Holos, loaded on the first request, on the same device.
 
+- Opt-out: `LILTTS=off` wins over `TTS_ENGINES`; no other model takes its place (a node with LilTTS alone then lists
+  no engines: `GET /v1/voices` has `engines: {}`, `default_engine: null`, speech requests are 422).
+- A light node (`install.sh --light`) runs tts with LilTTS alone (`TTS_ENGINES` and `TTS_DEFAULT_ENGINE` `liltts`,
+  `TTS_MEM` 3g, CPU). On a node without `holos` there is no `engines.holos` in the voice list and custom voices from a
+  recording are not offered: `voice_create.zero_shot` false, `POST /v1/voices/encode` and a Holos
+  `PUT /v1/voices/custom/{id}` answer 409.
+
 - Voices: `Boyd` (male, alias `male`) and `Siren` (female, alias `female`). No custom voices (422).
 - `settings` (published in `models` and as `engines.liltts.settings` of the voice list): `style` (one of `excited`,
   `angry`, `happy`, `annoyed`, `sad`, `surprised`, `thoughtful`, `curious`, `whispers`, `shouting`, `sarcastic`,
