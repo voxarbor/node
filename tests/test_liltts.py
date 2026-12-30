@@ -45,6 +45,8 @@ said: list = []   # (text, voice, controls) of every liltts speak call
 def speak_stub(model, text, voice, **controls):
     if not re.search("[а-яіїєґ]", text, re.I):
         raise UnreadableText("nothing to pronounce")
+    if any(len(w) > 60 for w in text.split()) or "ъ" in text:  # liltts: one word over its limit (ъ: a bit it cannot say)
+        raise ValueError("a single word is too long to be spoken")
     said.append((text, voice, controls))
     return np.full(2400, 0.1, dtype=np.float32), []
 
@@ -84,7 +86,16 @@ def stress_all(t):
                   re.sub("([аеєиіїоуюяАЕЄИІЇОУЮЯ])", "\\1" + ACUTE, m.group(0), count=1), t)
 
 
+def verbalize_stub(part):
+    """stands for accentuk's verbalizer: digits in words; a word of capitals it spells apart"""
+    verbalized.append(part)
+    part = re.sub(r"\d+", "кілька", part)
+    return re.sub(r"\b[А-ЯІЇЄҐ]{2,}\b", lambda m: " ".join(m.group(0).lower()), part)
+
+
+verbalized: list = []
 worker._accent_uk = stress_all
+worker._verbalize_accentuk = verbalize_stub
 holos_said: list = []
 worker._holos = lambda: lambda ps, voice, speed: (holos_said.append((ps, voice, speed)),
                                                   np.zeros(2400, dtype=np.float32))[1]
@@ -188,8 +199,57 @@ said.clear()
 worker.synthesize("*Оце* [speed=0.5]так[/speed].", None, 1.0, "multi", 0, False, "liltts")
 assert not set("*[]") & set(heard()), heard()
 post("...", 422)
-post("123 — !", verbalize=False, status=422)  # nothing liltts can read (the stub: no Ukrainian letters)
+post("abc — !", status=422)  # nothing liltts can read (the stub: no Ukrainian letters)
 print("no mark-up from the user's text ok")
+
+# capitals: laughter is still laughter after the verbalizer, which takes words of capitals apart
+for text in ("Ну ти даєш, ХА-ХА-ХА! Оце так.", "Ой, ХА-ХА, не можу."):
+    post(text, verbalize=True)
+    assert "ха-ха" in heard().lower() and "х а" not in heard().lower() and "ХА" not in heard(), heard()
+print("laughter in capitals ok")
+
+
+def stream(text, engine="liltts", **kw):
+    said.clear()
+    holos_said.clear()
+    r = api.post("/v1/audio/speech/stream", headers=H,
+                 json={"text": text, "engine": engine, "response_format": "pcm", "verbalize": False, **kw})
+    assert r.status_code == 200 and r.content, (r.status_code, r.text[:200])
+
+
+def letters(t):
+    return re.sub(r"[^а-яіїєґ]", "", t.lower())
+
+
+# a word liltts cannot take in one go is cut; nothing it can read is lost with it, in one-shot and in stream (jobs: same)
+token = "абвгд" * 120
+text = f"Перше речення. Друге речення. Ось код: {token}"
+for send in (post, stream):
+    send(text)
+    assert letters(heard()) == letters(text), heard()
+    send("Добре речення. Тут ъ знак. Кінець.")
+    assert letters(heard()) == letters("Добре речення. Тут знак. Кінець."), heard()
+print("unreadable and overlong pieces ok")
+
+# digits with verbalize off: liltts would spell them after our stress step, so ours spells them first
+post("Маю 250 грн.", verbalize=False)
+assert not re.search(r"\d", heard()) and f"кі{ACUTE}лька" in heard(), heard()
+verbalized.clear()
+post("Привіт, США.", verbalize=False)
+assert not verbalized, verbalized
+print("digits are stressed ok")
+
+# stream and jobs: laughter over a segment's size stays with its sentence (before or after it); holos is cut as before
+long = "Дуже довге речення, яке саме по собі займає понад дев'яносто знаків і тому стає окремим шматком."
+assert 90 < len(long) < 101, len(long)
+for text in (f"{long} Ха-ха-ха!", f"Ха-ха-ха! {long}", f"{long} Ха-ха-ха!\n\nДалі."):
+    stream(text)
+    assert not any(worker._LAUGHTER.fullmatch(t.strip(" .!")) for t, _, _ in said), said
+stream(f"{long} Ха-ха-ха!", engine="holos")
+assert len(holos_said) == 2, holos_said
+segs, _ = app.speechtext.plan("Так. " + "Ха-ха! " * 500, keep_with=worker.only_laughter)
+assert max(len(s["spoken"]) for s in segs) < 400, [len(s["spoken"]) for s in segs]
+print("laughter in stream segments ok")
 
 # warmup loads it
 assert worker.warmup("liltts") is True
@@ -197,6 +257,7 @@ assert api.post("/v1/warmup?engine=liltts", headers=H).json()["engine"] == "lilt
 
 # holos gets what it got before: the IPA of the stressed text with its length mark, voice and speed; no liltts call
 said.clear()
+holos_said.clear()
 r = api.post("/v1/audio/speech", headers=H, json={"input": "За++мок, ха-ха.", "english": False, "speed": 1.1})
 assert r.status_code == 200 and r.headers["X-Engine"] == "holos" and not said, r.text
 assert holos_said == [(f"За{ACUTE}{LONG}мок, ха{ACUTE}-ха{ACUTE}.", "Speaker_1", 1.1)], holos_said

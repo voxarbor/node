@@ -464,11 +464,12 @@ def _params(req: SpeechRequest, engine: str, model: str, voice: str | None) -> d
             "lexicon": req.lexicon, "settings": req.settings}
 
 
-async def _plan(text: str, req: SpeechRequest) -> list[dict]:
+async def _plan(text: str, req: SpeechRequest, engine: str) -> list[dict]:
     segs, _ = await asyncio.to_thread(speechtext.plan, text, clean_text=req.clean, use_english=req.english,
                                       pause_ms=req.pause_ms, brackets=req.brackets,
                                       announce=req.brackets_announce, initials_mode=req.initials,
-                                      use_lexicon=req.lexicon)
+                                      use_lexicon=req.lexicon,
+                                      keep_with=worker.only_laughter if engine == "liltts" else None)
     if not segs:
         raise HTTPException(422, "nothing to read after cleanup")
     return segs
@@ -941,7 +942,7 @@ async def warmup(engine: str | None = None) -> dict:
 async def speech_stream(req: LongSpeechRequest, request: Request) -> StreamingResponse:
     """One continuous audio stream; sound starts after the first sentence group. Not stored in history."""
     text, engine, model, voice = _validate(req, LONG_MAX_CHARS, speechtext.STREAM_FORMATS)
-    segs = await _plan(text, req)
+    segs = await _plan(text, req, engine)
     p = _params(req, engine, model, voice)
 
     async def pcm():
@@ -976,7 +977,7 @@ def _job(jid: str) -> dict:
 @app.post("/v1/jobs", status_code=202, dependencies=[Depends(auth)])
 async def create_job(req: JobRequest) -> dict:
     text, engine, model, voice = _validate(req, LONG_MAX_CHARS)
-    segs = await _plan(text, req)
+    segs = await _plan(text, req, engine)
     try:
         return await JOBS.create(text, segs, _params(req, engine, model, voice), req.title)
     except jobs.QueueFull as exc:

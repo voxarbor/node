@@ -287,8 +287,9 @@ def _sentences(para: str) -> list[str]:
 
 def plan(text: str, *, clean_text: bool = True, use_english: bool = True, pause_ms: int = 150,
          lang: str = "en-us", brackets: str = "aside", announce: bool = False,
-         initials_mode: str = "letters", use_lexicon: bool = True) -> tuple[list[dict], dict[str, str]]:
-    """-> (segments [{text, spoken, pause_after_ms}], names {latin word: spelling})."""
+         initials_mode: str = "letters", use_lexicon: bool = True, keep_with=None) -> tuple[list[dict], dict[str, str]]:
+    """-> (segments [{text, spoken, pause_after_ms}], names {latin word: spelling}). keep_with(sentence) -> True: the
+    voice must not say it alone (liltts: laughter), so it shares a segment with its neighbour even above the limit."""
     text = normalize(text)
     if clean_text:
         text = clean(text)
@@ -313,7 +314,8 @@ def plan(text: str, *, clean_text: bool = True, use_english: bool = True, pause_
                 if not piece.strip(" ,.;:—–-"):
                     continue
                 limit = FIRST_CHARS if not segs else SEG_CHARS
-                if group and len(group) + 1 + len(piece) > limit:
+                keep = keep_with and len(group) <= SEG_CHARS and (keep_with(piece) or keep_with(group))
+                if group and len(group) + 1 + len(piece) > limit and not keep:
                     segs.append({"text": group, "pause_after_ms": pause_ms})
                     group = piece
                 else:

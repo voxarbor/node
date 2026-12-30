@@ -851,25 +851,29 @@ class Updater:
             self.p.env_write("NODE_JOIN_CODE", None)
             log("removed the used NODE_JOIN_CODE from .env")
 
-    _engines_done = False
+    _engines_done, _engines_quiet = False, None  # its own quiet window: idle_since belongs to step() and repair()
 
     def engines_default(self):
         """install.sh copied .env.example's TTS_ENGINES=holos into every node's .env, where it overrides compose's
-        default (holos,liltts). Exactly that value is removed, once and while the node is idle, and tts takes the new
-        default; any other value, and one written later, is the owner's."""
+        default (holos,liltts). Exactly that value is removed, once: after WINDOW_S of quiet tts is recreated with the
+        new default and only then the line leaves, so whatever fails is tried again. Any other value, and one written
+        later, is the owner's."""
         done = os.path.join(self.cache, "engines-default")
         if self._engines_done or os.path.exists(done):
             self._engines_done = True
             return
         if self.p.env_get("TTS_ENGINES") == "holos":
             d = desired()
-            if effective_mode(d) == "off" or d.get("paused") or not (busy_streams() in (0, None) and tts_idle()):
-                return  # the next turn of the loop
+            quiet = busy_streams() in (0, None) and tts_idle()  # one look may fall between two phrases of a viewer
+            self._engines_quiet = (self._engines_quiet or time.time()) if quiet else None
+            if effective_mode(d) == "off" or d.get("paused") or not quiet or time.time() - self._engines_quiet < WINDOW_S:
+                return  # a later turn of the loop
+            self._engines_quiet = None  # a failure below waits for a fresh window
+            cmd, env = self.p.compose(extra_env={"TTS_ENGINES": "holos,liltts"})  # over the .env line, for now
+            if "tts" in run(cmd + ["config", "--services"], env=env).stdout.split():
+                run(cmd + ["up", "-d", "--no-deps", "--pull", "never", "tts"], env=env, timeout=600)
             self.p.env_write("TTS_ENGINES", None)
             log("removed the installer's TTS_ENGINES=holos from .env: the default is holos,liltts now")
-            if "tts" in self.required_services():
-                cmd, env = self.p.compose()
-                run(cmd + ["up", "-d", "--no-deps", "--pull", "never", "tts"], env=env, timeout=600)
         os.makedirs(self.cache, exist_ok=True)
         open(done, "w").close()
         self.p.own(self.cache)

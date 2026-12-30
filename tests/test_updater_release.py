@@ -567,35 +567,82 @@ print("L-d the 5 minutes do not depend on the wall clock ok")
 print("UPDATER RELEASE OK")
 
 # ---------- the installer's old TTS_ENGINES=holos leaves .env once, so compose's default (holos,liltts) applies ----------
+HOLOS = "NODE_TOKEN=x\nTTS_ENGINES=holos   # as installed\n"
+clock, fail_once, done_cmds = [1000.0], [], []
+upd.time.time, upd.WINDOW_S = (lambda: clock[0]), 120.0
+
+
+def compose_run(cmd, timeout=3600, check=True, env=None):
+    line = " ".join(cmd)
+    for word in list(fail_once):
+        if word in line:
+            fail_once.remove(word)
+            raise RuntimeError("the docker daemon does not answer")
+    done_cmds.append((line, (env or {}).get("TTS_ENGINES"), open(current.p.env_file).read()))
+    return subprocess.CompletedProcess(cmd, 0, "gateway\ntts\n" if line.endswith("config --services") else "", "")
+
+
 def engines_node(env_text):
-    n = node()
-    open(n.p.env_file, "w").write(env_text)
-    n.required_services = lambda: ["tts"]
-    return n
+    global current
+    current = node()
+    open(current.p.env_file, "w").write(env_text)
+    done_cmds.clear()
+    return current
 
 
 def env_of(n):
     return open(n.p.env_file).read()
 
 
-calls.clear()
-n = engines_node("NODE_TOKEN=x\nTTS_ENGINES=holos   # as installed\n")
-upd.tts_idle = lambda: False                      # someone is voicing: nothing is touched yet
-n.engines_default()
-assert "TTS_ENGINES=holos" in env_of(n) and not calls, (env_of(n), calls)
+def ups():
+    return [c for c in done_cmds if c[0].endswith("up -d --no-deps --pull never tts")]
+
+
+def look(n, after=0.0):
+    clock[0] += after
+    n.engines_default()
+
+
+upd.run = compose_run
 upd.tts_idle = lambda: True
-n.engines_default()
+n = engines_node(HOLOS)
+look(n)                                   # the first quiet look: a viewer may only be between two phrases
+look(n, upd.WINDOW_S - 1)
+assert env_of(n) == HOLOS and not ups(), (env_of(n), done_cmds)
+upd.tts_idle = lambda: False              # someone is voicing: the window starts over
+look(n, 1)
+upd.tts_idle = lambda: True
+look(n, 1)
+look(n, upd.WINDOW_S - 1)
+assert env_of(n) == HOLOS and not ups(), (env_of(n), done_cmds)
+look(n, 1)
 assert env_of(n) == "NODE_TOKEN=x\n", env_of(n)
-assert [c for c in calls if c.endswith("up -d --no-deps --pull never tts")], calls
-calls.clear()
+assert [c[1:] for c in ups()] == [("holos,liltts", HOLOS)], done_cmds   # recreated first, the line removed after
+done_cmds.clear()
 open(n.p.env_file, "a").write("TTS_ENGINES=holos\n")   # the owner turns liltts off afterwards: his choice
-n.engines_default()
+look(n)
 again = object.__new__(upd.Updater)                    # also after a restart of the updater
 again.p, again.cache = n.p, n.cache
-again.engines_default()
-assert "TTS_ENGINES=holos" in env_of(n) and not calls, (env_of(n), calls)
+look(again, 1000)
+look(again, 1000)
+assert "TTS_ENGINES=holos" in env_of(n) and not done_cmds, (env_of(n), done_cmds)
+for word in ("up -d", "config --services"):            # compose fails once: the line stays and it is tried again
+    n = engines_node(HOLOS)
+    fail_once[:] = [word]
+    look(n)
+    try:
+        look(n, upd.WINDOW_S)
+        raise AssertionError("no error")
+    except RuntimeError:
+        pass
+    assert env_of(n) == HOLOS and not os.path.exists(os.path.join(n.cache, "engines-default")), env_of(n)
+    look(n, 60)                                        # a fresh window after the failure
+    assert not ups(), done_cmds
+    look(n, upd.WINDOW_S)
+    assert env_of(n) == "NODE_TOKEN=x\n" and len(ups()) == 1, (word, env_of(n), done_cmds)
 for own in ("TTS_ENGINES=holos,styletts2\n", "TTS_ENGINES=styletts2\n", "NODE_TOKEN=x\n"):
     n = engines_node(own)
-    n.engines_default()
-    assert env_of(n) == own and not calls, (own, env_of(n), calls)
-print("engines default: the installer's holos line removed once while idle, the owner's choice kept ok")
+    look(n)
+    look(n, 1000)
+    assert env_of(n) == own and not done_cmds, (own, env_of(n), done_cmds)
+print("engines default: recreated after a quiet window, then the line removed; failures retried; owner's choice kept ok")

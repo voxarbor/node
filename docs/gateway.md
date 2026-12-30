@@ -342,6 +342,8 @@ stays `holos`). It runs in the same worker and queue as Holos, loaded on the fir
   Speed is the request's `speed`. A wrong value: 422 naming the allowed ones.
 - Text: the same path as Holos up to the stressed text (Latin words, lexicon, `{пауза N}`, brackets, verbalizer),
   which goes to the model as it is: no IPA, its own stressifier stays off. `++` is read as `+` (no lengthening).
+  Digits go through our verbalizer also with `verbalize: false`, so numbers carry stress marks. A piece the model
+  cannot take (a pasted key, a very long number) is cut until it can; nothing around it is lost.
   Laughter written in the text is said as laughter: `ха-ха-ха`, `хе-хе`, `х-х`. LilTTS's own mark-up
   (`*word*`, `[speed=…]`) is not available: those characters are taken out of the text.
 - Updated nodes: older installers wrote `TTS_ENGINES=holos` into `.env`; node-updater 0.9.0 removes exactly that

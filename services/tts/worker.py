@@ -562,14 +562,20 @@ def _liltts():
         m = load_checkpoint(os.path.join(LILTTS_DIR, "liltts.pt"), device=device())
 
         def gen(text, voice, speed, settings):
-            s = settings or {}
+            s, nothing = settings or {}, np.zeros(0, dtype=np.float32)
             try:
                 with torch.inference_mode():
                     # auto_stress=False: the text carries our stress marks (its own stressifier is another fork)
                     wav, _ = speak(m, text, voice, style=s.get("style"), speed=speed, auto_stress=False,
                                    style_strength=float(s.get("style_strength", 1.0)))
             except UnreadableText:
-                return np.zeros(0, dtype=np.float32)
+                return nothing
+            except ValueError as exc:  # a word over its limit (a pasted key, a long number): in halves, nothing else lost
+                halves = _halves(text)
+                if not halves:
+                    print(f"liltts: skipped {text!r}: {exc}"[:200], flush=True)
+                    return nothing
+                return np.concatenate([gen(half, voice, speed, settings) for half in halves])
             return wav.astype(np.float32)
         _liltts_model = gen
     return _liltts_model
@@ -587,12 +593,25 @@ def _liltts_text(stressed: str) -> str:
     return re.sub(r" {2,}", " ", text).strip()
 
 
+def _halves(text: str) -> list[str]:
+    """Two shorter pieces: cut at the space nearest the middle, else in the middle of the word; [] for one character."""
+    spaces = [i for i in range(1, len(text) - 1) if text[i] == " "]
+    at = min(spaces, key=lambda i: abs(i - len(text) // 2)) if spaces else len(text) // 2
+    if at and text[at:at + 1] == ACUTE:  # the mark stays with its vowel
+        at += 1
+    return [p for p in (text[:at].strip(), text[at:].strip()) if p] if 0 < at < len(text) else []
+
+
+def only_laughter(part: str) -> bool:
+    words = [w for w in (x.strip(".,!?…:;—–-\"'«»()") for x in part.split()) if w]
+    return bool(words) and all(_LAUGHTER.fullmatch(w) for w in words)
+
+
 def _join_laughter(parts: list[str]) -> list[str]:
     """liltts never says written laughter on its own: a part that is only laughter goes with the one before it."""
     out: list[str] = []
     for part in parts:
-        words = [w for w in (x.strip(".,!?…:;—–-\"'«»()") for x in part.split()) if w]
-        if out and words and all(_LAUGHTER.fullmatch(w) for w in words):
+        if out and only_laughter(part):
             out[-1] += " " + part.strip()
         else:
             out.append(part)
@@ -823,7 +842,11 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
         if not piece.strip(" ,.;:—–-\n"):
             continue
         piece = _before_pause(piece, tokens, n)
-        if do_verbalize:
+        # liltts would spell digits itself, after our stress step: unstressed
+        if do_verbalize or (engine == "liltts" and re.search(r"\d", piece)):
+            if engine == "liltts":  # "ХА-ХА" would go through the verbalizer as an abbreviation
+                piece = _LAUGHTER.sub(lambda m: m.group(0).capitalize() if "-" in m.group(0) and re.search("Х[АЕ]", m.group(0))
+                                      else m.group(0), piece)
             piece = verbalize(piece)
         said.append(piece)
         sentences = split_to_parts(piece, group_chars=group)
