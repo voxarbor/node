@@ -1,4 +1,4 @@
-FROM python:3.12.12-slim
+FROM python:3.12.16-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # the VoxArbor Node release this image belongs to (CI build arg)
 ARG VOXARBOR_NODE_RELEASE=dev

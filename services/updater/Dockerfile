@@ -1,12 +1,12 @@
 # node-updater: updates this node to a signed GitHub release of voxarbor/node (docs/updater.md). The only service with
 # the docker socket. Pinned tools: docker CLI (static), compose plugin, cosign; checksums verified at build time.
-FROM python:3.12.12-slim
-ARG DOCKER_VERSION=29.10.0
-ARG DOCKER_SHA256=7c1ebadc65c716cdc6d35fc78759ed0e4317debf43c21dd12f066f2006999def
-ARG COMPOSE_VERSION=v5.7.1
-ARG COMPOSE_SHA256=af426722a8af5de812fcee30cc1c39f0639f5f723cbadefb25e5d4db054064cf
-ARG COSIGN_VERSION=v3.1.4
-ARG COSIGN_SHA256=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+FROM python:3.12.16-slim
+ARG DOCKER_VERSION=29.10.2
+ARG DOCKER_SHA256=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9
+ARG COMPOSE_VERSION=v5.8.1
+ARG COMPOSE_SHA256=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+ARG COSIGN_VERSION=v3.1.7
+ARG COSIGN_SHA256=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL --retry 10 --retry-all-errors -o /tmp/d.tgz https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz \
     && echo "${DOCKER_SHA256}  /tmp/d.tgz" | sha256sum -c \

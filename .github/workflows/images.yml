@@ -35,7 +35,7 @@ jobs:
             docker buildx build --push $lbl -t "$av" services/base-av; fi
           # torch 2.15: CPU and CUDA 13.2 (cu132; NVIDIA driver 580+, see x-gpu-min-driver in compose.gpu.yaml)
           for v in cpu cu132; do
-            tver=2.15.0
+            tver=2.15.0   # HOLD: on 2.16 stanza's Ukrainian models do not load (weights_only)
             t=ghcr.io/voxarbor/node-base-torch:$tver-$v-$tv
             if changed base-torch "$t" || changed base-av "$av"; then
               docker buildx build --push $lbl --build-arg BASE_AV="$av" --build-arg TORCH_VARIANT=$v --build-arg TORCH_VERSION=$tver -t "$t" services/base-torch; fi
@@ -47,13 +47,13 @@ jobs:
       fail-fast: false
       matrix:
         include:  # image = what is pushed (node-<image>); args = extra build args
-          - { service: tts, image: tts, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cpu-1" }
-          - { service: tts, image: tts-cuda, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cu132-1" }   # GPU nodes
+          - { service: tts, image: tts, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cpu-2" }
+          - { service: tts, image: tts-cuda, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cu132-2" }   # GPU nodes
           - { service: translate, image: translate, args: "" }
           - { service: stt, image: stt, args: "BASE_IMAGE=ghcr.io/speaches-ai/speaches:0.8.3-cpu" }   # speaches + patch.py
           - { service: stt, image: stt-cuda, args: "BASE_IMAGE=ghcr.io/speaches-ai/speaches:0.8.3-cuda-12.6.3" }
-          - { service: diarize, image: diarize, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-av:1" }
-          - { service: diarize, image: diarize-cuda, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cu132-1\nDIARIZE_VARIANT=cuda" }   # GPU: pyannote
+          - { service: diarize, image: diarize, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-av:2" }
+          - { service: diarize, image: diarize-cuda, args: "BASE_IMAGE=ghcr.io/voxarbor/node-base-torch:2.15.0-cu132-2\nDIARIZE_VARIANT=cuda" }   # GPU: pyannote
           - { service: gen, image: gen, args: "" }   # optional: Remotion Render (profile gen)
           - { service: node-info, image: node-info, args: "" }
           - { service: fetch, image: fetch, args: "" }

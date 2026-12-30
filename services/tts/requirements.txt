@@ -1,21 +1,21 @@
-numpy==1.26.4
-transformers==5.25.0
+numpy==2.5.5   # 2.6 does not resolve: librosa needs numba, and numba 0.68 caps numpy below 2.6
+transformers==5.27.1
 tokenizers==0.23.3
-huggingface-hub>=2.4.0,<3
-ctranslate2==4.9.2
+huggingface-hub==2.8.0
+ctranslate2==4.9.5
 sentencepiece==0.2.3
 stanza==1.15.1
-marisa-trie==1.2.1
+marisa-trie==1.4.2
 six==1.17.0
-librosa==0.11.0
-scipy==1.15.3
-soundfile==0.13.1
-einops==0.8.1
+librosa==1.0.1
+scipy==1.18.1
+soundfile==0.14.0
+einops==0.8.2
 einops-exts==0.0.4
 munch==4.0.0
-pyyaml==6.0.3
-fastapi==0.162.0
-uvicorn==0.54.0
+pyyaml==6.0.5
+fastapi==0.170.4
+uvicorn==0.58.0
 ukrainian_accentor @ git+https://github.com/egorsmkv/ukrainian-accentor@3dff5ecd2ac91e879086c0e2a7f1ce079603c9f1
 ipa-uk @ git+https://github.com/patriotyk/ipa-uk@3faf05ec50fd4880965b6c76f8e479a4f82117f5
 styletts2-inference @ git+https://github.com/patriotyk/styletts2-inference@d1dd6ffda4a580fea74fd7305676722aae883e52
