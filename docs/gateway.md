@@ -10,7 +10,7 @@ rebuilt; "Run workflow" rebuilds all). Tags: the service version (`services/<nam
 
 | image | what |
 |---|---|
-| `ghcr.io/voxarbor/node-tts` | TTS API (UI off on nodes); HolosTTS + StyleTTS2 + accentuk **light** weights are inside (~7 GB) |
+| `ghcr.io/voxarbor/node-tts` | TTS API (UI off on nodes); HolosTTS + LilTTS + StyleTTS2 + accentuk **light** weights are inside (~7 GB) |
 | `ghcr.io/voxarbor/node-tts-cuda` | the same TTS built with CUDA 13.2 PyTorch 2.15 (incl. RTX 50xx; NVIDIA driver 580+), for `compose.gpu.yaml` |
 | `ghcr.io/voxarbor/node-translate` | translate + punctuation; the punctuation model (1.1 GB) downloads into the volume at the first use, which gets 503 until it is there |
 | `ghcr.io/voxarbor/node-diarize` | diarization; its two small ONNX models (~35 MB) are inside |
@@ -303,7 +303,7 @@ no `models` builds the list from `services.*` as before.
 | `settings` | JSON Schema of the settings the node accepts (empty for today's models) |
 | `license` | the weights' license id |
 
-Ids today: `holos`, `styletts2`, `fireredtts3` (VoxArbor Desktop with its ComfyUI plugin, below), `whisper-<name>` (from `STT_MODEL`, e.g. `whisper-large-v3-turbo`), `opus-mt`,
+Ids today: `holos`, `liltts` (below), `styletts2`, `fireredtts3` (VoxArbor Desktop with its ComfyUI plugin, below), `whisper-<name>` (from `STT_MODEL`, e.g. `whisper-large-v3-turbo`), `opus-mt`,
 `punct-uk`, `sherpa-diarize` (CPU: pyannote segmentation-3.0 +
 WeSpeaker on sherpa-onnx), `pyannote-community-1` (GPU).
 
@@ -315,10 +315,10 @@ limit, 1 in economy mode}.
 
 `POST /tts/v1/audio/speech` (and `/stream`, `/jobs`) take two more optional fields:
 
-- `model`: a model id from `/capabilities` `models` of kind tts (`holos`, `styletts2`): it picks the engine.
+- `model`: a model id from `/capabilities` `models` of kind tts (`holos`, `liltts`, `styletts2`): it picks the engine.
   `multi` / `single` keep their old StyleTTS2 meaning; without `model` nothing changes.
 - `settings`: the model's settings, by the JSON Schema in its `models` entry. Unknown keys or values out of range:
-  422. Holos and StyleTTS2 take none so far.
+  422. Holos and StyleTTS2 take none so far; LilTTS takes `style` and `style_strength` (below).
 
 `features` of the tts service has `model_settings` from this version on. Custom voices carry `model` (`holos`);
 `GET /tts/v1/voices/custom` lists it, `/capabilities` `services.tts.custom_voices` stays {id: sha256} and
@@ -328,6 +328,24 @@ OmniVoice (0.17.0-0.17.2, GPU, profile `omnivoice`) was removed in 0.18.0 (owner
 updater removes what a node still has: the `tts-omnivoice` container, the `omnivoice-models` volume, its image and
 `omnivoice` in `COMPOSE_PROFILES` / `TTS_ENGINES`; node-tts drops custom voices of that model. Its schema 1 fields
 simply stop appearing.
+
+## LilTTS (tts 0.15.0)
+
+Model `liltts` (skypro1111/liltts; code Apache-2.0, weights MIT, see NOTICE): a small Ukrainian model with emotions,
+24 kHz, inside the node-tts images, on by default beside `holos` (`TTS_ENGINES=holos,liltts`; `TTS_DEFAULT_ENGINE`
+stays `holos`). It runs in the same worker and queue as Holos, loaded on the first request, on the same device.
+
+- Voices: `Boyd` (male, alias `male`) and `Siren` (female, alias `female`). No custom voices (422).
+- `settings` (published in `models` and as `engines.liltts.settings` of the voice list): `style` (one of `excited`,
+  `angry`, `happy`, `annoyed`, `sad`, `surprised`, `thoughtful`, `curious`, `whispers`, `shouting`, `sarcastic`,
+  `laughing`; omitted: neutral; `x-titles` has their Ukrainian titles) and `style_strength` (0.5-1.5, default 1.0).
+  Speed is the request's `speed`. A wrong value: 422 naming the allowed ones.
+- Text: the same path as Holos up to the stressed text (Latin words, lexicon, `{пауза N}`, brackets, verbalizer),
+  which goes to the model as it is: no IPA, its own stressifier stays off. `++` is read as `+` (no lengthening).
+  Laughter written in the text is said as laughter: `ха-ха-ха`, `хе-хе`, `х-х`. LilTTS's own mark-up
+  (`*word*`, `[speed=…]`) is not available: those characters are taken out of the text.
+- Updated nodes: older installers wrote `TTS_ENGINES=holos` into `.env`; node-updater 0.9.0 removes exactly that
+  value once (docs/updater.md). Any other value stays: add `liltts` to it by hand.
 
 ## FireRedTTS3 through a local ComfyUI (tts 0.12.0, VoxArbor Desktop)
 

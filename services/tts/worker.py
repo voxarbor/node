@@ -1,6 +1,7 @@
 """Runs in a child process: torch and the models live only here, so stopping the process returns all memory.
 Text pipeline follows the HF Spaces patriotyk/styletts2-ukrainian and patriotyk/HolosTTS (app.py): sentence split,
-stress marks, IPA (ipa_uk), then the acoustic model. Engines: "styletts2" (multi/single) and "holos" (PyTorch).
+stress marks, IPA (ipa_uk), then the acoustic model. Engines: "holos" and "liltts" (both PyTorch; liltts takes the
+stressed text itself, not IPA) and "styletts2" (multi/single).
 The fireredtts3 worker (init_firered) only verbalizes and talks to a local ComfyUI: no torch, no stress marks."""
 
 import glob
@@ -24,13 +25,14 @@ MODEL_REPOS = {
     "single": "patriotyk/styletts2_ukrainian_single",
 }
 HOLOS_DIR = os.environ.get("HOLOS_DIR", "/opt/holos")  # holos.pt, voices.pt, voices.json, voice_encoder.pt
-# Engines on offer: HolosTTS by default; StyleTTS2 is opt-in (its preset voices are named after real narrators:
-# check the rights before using them publicly). TTS_ENGINES="holos,styletts2" enables both.
+LILTTS_DIR = os.environ.get("LILTTS_DIR", "/opt/liltts")  # liltts.pt, pinned at image build
+# Engines on offer: HolosTTS and LilTTS by default; StyleTTS2 is opt-in (its preset voices are named after real
+# narrators: check the rights before using them publicly). TTS_ENGINES="holos,liltts,styletts2" enables all three.
 # FireRedTTS3 (VoxArbor Desktop plugin comfyui-fireredtts3): synthesis by a local ComfyUI running the custom nodes
 # Saganaki22/FireRedTTS3-ComfyUI; it exists only with FIRERED_COMFY_URL (Desktop sets it and adds it to TTS_ENGINES).
 FIRERED_URL = os.environ.get("FIRERED_COMFY_URL", "").rstrip("/")
-_KNOWN = ("holos", "styletts2") + (("fireredtts3",) if FIRERED_URL else ())
-ENGINES = tuple(e for e in os.environ.get("TTS_ENGINES", "holos").replace(" ", "").split(",") if e in _KNOWN) or ("holos",)
+_KNOWN = ("holos", "liltts", "styletts2") + (("fireredtts3",) if FIRERED_URL else ())
+ENGINES = tuple(e for e in os.environ.get("TTS_ENGINES", "holos,liltts").replace(" ", "").split(",") if e in _KNOWN) or ("holos",)
 DEFAULT_ENGINE = os.environ.get("TTS_DEFAULT_ENGINE", "holos")
 # Favorite voices per engine, in order (the first is the default): "alias=Voice;alias=Voice;...".
 # voice="male"/"male2"/"female"/... picks them; omitted = "male".
@@ -42,8 +44,19 @@ def _favorites(env: str, default: str) -> dict[str, str]:
 ALIASES = {
     "styletts2": _favorites("TTS_VOICES_STYLETTS2", "male=Денис Денисенко;male2=Матвій Ніколаєв;female=Марина Панас"),
     "holos": _favorites("TTS_VOICES_HOLOS", "male=Speaker_1;male2=Speaker_36;male3=Speaker_56;female=Speaker_12;female2=Speaker_30"),
+    "liltts": _favorites("TTS_VOICES_LILTTS", "male=Boyd;female=Siren"),
     "fireredtts3": {},  # no preset voices: the base model only clones a recording (custom voices)
 }
+LILTTS_VOICES = ("Boyd", "Siren")  # voice_names of the pinned checkpoint
+_STYLES = {"excited": "захват", "angry": "злість", "happy": "радість", "annoyed": "роздратування", "sad": "сум",
+           "surprised": "подив", "thoughtful": "задума", "curious": "цікавість", "whispers": "шепіт",
+           "shouting": "крик", "sarcastic": "сарказм", "laughing": "сміх"}  # style_names of the checkpoint: titles
+# "settings" of model liltts (speed is the request's own)
+LILTTS_SETTINGS = {"type": "object", "additionalProperties": False, "properties": {
+    "style": {"type": "string", "enum": list(_STYLES), "x-titles": _STYLES, "title": "Емоція", "x-audio": True,
+              "description": "how the phrase is said; omitted: neutral"},
+    "style_strength": {"type": "number", "minimum": 0.5, "maximum": 1.5, "default": 1.0, "title": "Сила емоції",
+                       "x-audio": True, "description": "1: as in the recordings; less is calmer, more is stronger"}}}
 # What /v1/audio/speech "settings" takes for model fireredtts3 (JSON Schema, published in /capabilities models): the
 # generation inputs of the node FireRedTTS3VoiceClone (same ranges and defaults) plus speed. "x-voices": "ref": its
 # voices are made from a recording and its text (PUT /v1/voices/custom with ref_audio, ref_text).
@@ -102,6 +115,8 @@ def voice_names(engine: str = "styletts2") -> list[str]:
         return []
     if engine == "holos":
         return list(_holos_voice_names())
+    if engine == "liltts":
+        return list(LILTTS_VOICES)
     return _uk_sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(VOICES_DIR, "*.pt")))
 
 
@@ -141,6 +156,8 @@ def custom_model(voice_id: str) -> str | None:
 def resolve_voice(engine: str, voice: str | None) -> str:
     """None/"male"/"male2"/"female"/... -> the engine's favorites; "custom:<id>" (Holos); else a preset name."""
     voice = (voice or "male").strip()
+    if voice.startswith("custom:") and engine == "liltts":
+        raise ValueError("model liltts takes no custom voices: voice Boyd (male) or Siren (female)")
     if voice.startswith("custom:"):
         owner = custom_model(voice[7:])
         if owner is None:
@@ -528,6 +545,60 @@ def _holos():
     return _holos_model
 
 
+_liltts_model = None
+
+
+def _liltts():
+    """Returns generate(stressed text, voice, speed, settings) -> float32 numpy audio at 24 kHz, empty when the text
+    holds nothing liltts can read."""
+    global _liltts_model
+    if _liltts_model is None:
+        import numpy as np
+        import torch
+        from liltts.checkpoint import load_checkpoint
+        from liltts.speak import speak
+        from liltts.text import UnreadableText
+
+        m = load_checkpoint(os.path.join(LILTTS_DIR, "liltts.pt"), device=device())
+
+        def gen(text, voice, speed, settings):
+            s = settings or {}
+            try:
+                with torch.inference_mode():
+                    # auto_stress=False: the text carries our stress marks (its own stressifier is another fork)
+                    wav, _ = speak(m, text, voice, style=s.get("style"), speed=speed, auto_stress=False,
+                                   style_strength=float(s.get("style_strength", 1.0)))
+            except UnreadableText:
+                return np.zeros(0, dtype=np.float32)
+            return wav.astype(np.float32)
+        _liltts_model = gen
+    return _liltts_model
+
+
+# written laughter as liltts knows it (liltts.speak), here also with the stress marks our models put on it
+_LAUGHTER = re.compile(r"(?<![\w\u0301])х[ае]?\u0301?(?:-х[ае]?\u0301?)*(?![\w\u0301])", re.I)
+
+
+def _liltts_text(stressed: str) -> str:
+    """The stressed text as liltts takes it: without the "++" length mark, without its mark-up (*word* stress,
+    [speed=...]) that a user's text must not reach, laughter without stress marks (it is known by its letters)."""
+    text = re.sub(r"[*\[\]]", " ", stressed.replace(LONG, ""))
+    text = _LAUGHTER.sub(lambda m: m.group(0).replace(ACUTE, ""), text)
+    return re.sub(r" {2,}", " ", text).strip()
+
+
+def _join_laughter(parts: list[str]) -> list[str]:
+    """liltts never says written laughter on its own: a part that is only laughter goes with the one before it."""
+    out: list[str] = []
+    for part in parts:
+        words = [w for w in (x.strip(".,!?…:;—–-\"'«»()") for x in part.split()) if w]
+        if out and words and all(_LAUGHTER.fullmatch(w) for w in words):
+            out[-1] += " " + part.strip()
+        else:
+            out.append(part)
+    return out
+
+
 class Unavailable(Exception):
     """a backend service (the local ComfyUI of fireredtts3) does not answer: the API maps it to 503"""
 
@@ -725,6 +796,10 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
         holos, voice = _holos(), resolve_voice("holos", voice)
         generate = lambda ps: holos(ps, voice, speed)
         group = 100  # HolosTTS Space merges sentences up to 100 chars
+    elif engine == "liltts":
+        liltts, voice = _liltts(), resolve_voice("liltts", voice)
+        generate = lambda ps: liltts(ps, voice, speed, settings)
+        group = 100
     else:
         import torch
 
@@ -751,13 +826,16 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
         if do_verbalize:
             piece = verbalize(piece)
         said.append(piece)
-        for part in split_to_parts(piece, group_chars=group):
+        sentences = split_to_parts(piece, group_chars=group)
+        for part in _join_laughter(sentences) if engine == "liltts" else sentences:
             if cancelled():
                 raise Cancelled("client gone")
             if not part.strip():
                 continue
             if firered:
                 stressed = ps = re.sub(r"\++", "", part).strip()
+            elif engine == "liltts":
+                stressed = ps = _liltts_text(_prepare(part, use_lexicon))
             else:
                 from ipa_uk import ipa
 
@@ -766,6 +844,8 @@ def synthesize(text: str, voice: str | None, speed: float, model: str, pause_ms:
             if not ps:
                 continue
             wav = generate(ps)
+            if not len(wav):
+                continue
             if explicit:
                 chunks.append(silence(explicit))
                 explicit = 0

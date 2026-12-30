@@ -79,7 +79,7 @@ services:
       IDLE_TTL: "120"
       TORCH_THREADS: ${TTS_THREADS:-2}
       TTS_DEFAULT_ENGINE: holos
-      TTS_ENGINES: ${TTS_ENGINES:-holos}   # add ,styletts2 to enable StyleTTS2 (see NOTICE)
+      TTS_ENGINES: ${TTS_ENGINES:-holos,liltts}   # add ,styletts2 to enable StyleTTS2 (see NOTICE)
       TTS_STRESS: accentuk
       ACCENTUK_MODE: light          # the image carries the light assets; "full" needs the 2.6 GB volume (README)
       TTS_LEXICON: /config/tts-lexicon.txt

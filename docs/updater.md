@@ -139,6 +139,14 @@ updater ≤ 0.1.2 with such a pin) it reports `warnings: ["opus models 1 on the 
 it in the next idle window (pull the models image by digest, copy, restart translate, prune). Installers must not
 write `OPUS_MODELS_TAG` into `.env`.
 
+## Default TTS engines (updater 0.9.0)
+
+Installers before the LilTTS release copied `TTS_ENGINES=holos` from `.env.example` into `.env`, which would keep the
+new default (`holos,liltts`) off. The new updater removes a `.env` value that is exactly `holos`, once (marker
+`.updater/engines-default`), while the node is idle, and recreates `tts`. Any other value, and a `TTS_ENGINES` written
+after that, stays. With `UPDATER_MODE=off` nothing is changed. A release file of `.env.example` must keep
+`TTS_ENGINES` commented out.
+
 ## Reported in /capabilities (node-info reads `status.json`, read-only)
 
 ```json

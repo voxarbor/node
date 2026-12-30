@@ -27,6 +27,15 @@ RUN git clone -q https://huggingface.co/spaces/patriotyk/styletts2-ukrainian /op
     && python -c "import torch,glob; [torch.load(p) for p in glob.glob('/opt/space/voices/*.pt')]"
 # espeak-ng: English name phonetics for /v1/text/phonemize (own layer: keeps the heavy layers above cached)
 RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng=1.52.0+dfsg-5 && rm -rf /var/lib/apt/lists/*
+# LilTTS (skypro1111/liltts: code Apache-2.0, weights MIT): code at a pinned commit (its requirements are ours already),
+# weights at a pinned revision, their sha256 checked, loaded once here so a broken pair fails the build
+ARG LILTTS_REVISION=b646ae3a5de2218a204340fb03dd9fad7f134918
+ENV LILTTS_DIR=/opt/liltts LILTTS_REVISION=${LILTTS_REVISION}
+RUN pip install --no-deps git+https://github.com/skypro1111/liltts@d8733ce1f804728e520334f62e468b21a3ba8883 \
+    && python -c "from huggingface_hub import snapshot_download as d; d('skypro1111/liltts', revision='$LILTTS_REVISION', local_dir='/opt/liltts', allow_patterns=['liltts.pt', 'LICENSE'])" \
+    && echo "a6dd8347e4cd0bdaaa329449c2905a0df306b8110435d00092a1e0b2174f2bb8  /opt/liltts/liltts.pt" | sha256sum -c - \
+    && python -c "from liltts.checkpoint import load_checkpoint; load_checkpoint('/opt/liltts/liltts.pt')" \
+    && rm -rf /opt/liltts/.cache
 RUN mkdir -p /cache /jobs /config && chown nobody:nogroup /cache /jobs /config
 WORKDIR /app
 COPY app.py worker.py ui.py lexicon.py phonemize.py speech.py jobs.py lexicon.seed.txt ./

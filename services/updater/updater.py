@@ -851,6 +851,30 @@ class Updater:
             self.p.env_write("NODE_JOIN_CODE", None)
             log("removed the used NODE_JOIN_CODE from .env")
 
+    _engines_done = False
+
+    def engines_default(self):
+        """install.sh copied .env.example's TTS_ENGINES=holos into every node's .env, where it overrides compose's
+        default (holos,liltts). Exactly that value is removed, once and while the node is idle, and tts takes the new
+        default; any other value, and one written later, is the owner's."""
+        done = os.path.join(self.cache, "engines-default")
+        if self._engines_done or os.path.exists(done):
+            self._engines_done = True
+            return
+        if self.p.env_get("TTS_ENGINES") == "holos":
+            d = desired()
+            if effective_mode(d) == "off" or d.get("paused") or not (busy_streams() in (0, None) and tts_idle()):
+                return  # the next turn of the loop
+            self.p.env_write("TTS_ENGINES", None)
+            log("removed the installer's TTS_ENGINES=holos from .env: the default is holos,liltts now")
+            if "tts" in self.required_services():
+                cmd, env = self.p.compose()
+                run(cmd + ["up", "-d", "--no-deps", "--pull", "never", "tts"], env=env, timeout=600)
+        os.makedirs(self.cache, exist_ok=True)
+        open(done, "w").close()
+        self.p.own(self.cache)
+        self._engines_done = True
+
     # services removed from the node (owner 2026-11-26: OmniVoice): their containers, data volumes, images, .env words
     RETIRED = {"tts-omnivoice": {"volume": "omnivoice-models", "image": "ghcr.io/voxarbor/node-tts-omnivoice-cuda",
                                  "env": {"COMPOSE_PROFILES": "omnivoice", "TTS_ENGINES": "omnivoice"}}}
@@ -899,6 +923,7 @@ class Updater:
                 self.recover_interrupted()
                 self.step()
                 self.join_code_cleanup()
+                self.engines_default()
                 if time.time() - gw_watch > 60:
                     gw_watch = time.time()
                     self.gateway_watch()

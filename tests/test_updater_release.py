@@ -565,3 +565,37 @@ finally:
     upd.time.time, upd.time.monotonic = real_time, real_mono
 print("L-d the 5 minutes do not depend on the wall clock ok")
 print("UPDATER RELEASE OK")
+
+# ---------- the installer's old TTS_ENGINES=holos leaves .env once, so compose's default (holos,liltts) applies ----------
+def engines_node(env_text):
+    n = node()
+    open(n.p.env_file, "w").write(env_text)
+    n.required_services = lambda: ["tts"]
+    return n
+
+
+def env_of(n):
+    return open(n.p.env_file).read()
+
+
+calls.clear()
+n = engines_node("NODE_TOKEN=x\nTTS_ENGINES=holos   # as installed\n")
+upd.tts_idle = lambda: False                      # someone is voicing: nothing is touched yet
+n.engines_default()
+assert "TTS_ENGINES=holos" in env_of(n) and not calls, (env_of(n), calls)
+upd.tts_idle = lambda: True
+n.engines_default()
+assert env_of(n) == "NODE_TOKEN=x\n", env_of(n)
+assert [c for c in calls if c.endswith("up -d --no-deps --pull never tts")], calls
+calls.clear()
+open(n.p.env_file, "a").write("TTS_ENGINES=holos\n")   # the owner turns liltts off afterwards: his choice
+n.engines_default()
+again = object.__new__(upd.Updater)                    # also after a restart of the updater
+again.p, again.cache = n.p, n.cache
+again.engines_default()
+assert "TTS_ENGINES=holos" in env_of(n) and not calls, (env_of(n), calls)
+for own in ("TTS_ENGINES=holos,styletts2\n", "TTS_ENGINES=styletts2\n", "NODE_TOKEN=x\n"):
+    n = engines_node(own)
+    n.engines_default()
+    assert env_of(n) == own and not calls, (own, env_of(n), calls)
+print("engines default: the installer's holos line removed once while idle, the owner's choice kept ok")

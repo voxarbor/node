@@ -1,4 +1,4 @@
-"""Ukrainian TTS API (engines HolosTTS and, opt-in, StyleTTS2-ukrainian; CPU or GPU; FireRedTTS3 through a local
+"""Ukrainian TTS API (engines HolosTTS, LilTTS and, opt-in, StyleTTS2-ukrainian; CPU or GPU; FireRedTTS3 through a local
 ComfyUI) + the web UI on a second port (see API.md). Models are loaded in a worker process on the first request and the
 process is stopped after IDLE_TTL seconds without requests, so the idle service holds only this API process;
 FireRedTTS3 has a worker of its own (Lane). Long texts are split into sentence groups (speech.py) that are synthesized
@@ -302,14 +302,15 @@ def encode_stream(chunks, fmt: str, path: str) -> None:
 class SpeechRequest(BaseModel):
     text: str | None = Field(None, description="Ukrainian text; '+' after a vowel marks stress")
     input: str | None = Field(None, description="Alias of text (OpenAI /v1/audio/speech)")
-    engine: str | None = Field(None, description="'styletts2', 'holos' or 'fireredtts3' (default TTS_DEFAULT_ENGINE)")
+    engine: str | None = Field(None, description="'holos', 'liltts', 'styletts2' or 'fireredtts3' (default TTS_DEFAULT_ENGINE)")
     voice: str | None = Field(None, description="Preset name, a favorite alias (male, male2, male3, female, female2) or custom:<id> (a voice of the model in use); omitted = male")
     speed: float = Field(1.0, ge=0.5, le=2.0)
-    model: str = Field("multi", description="a model id from /capabilities models (holos, styletts2, fireredtts3) picks "
+    model: str = Field("multi", description="a model id from /capabilities models (holos, liltts, styletts2, fireredtts3) picks "
                        "the engine; styletts2 only: 'multi' (31 voices) or 'single' (one male voice)")
     settings: dict | None = Field(None, description="the model's settings, by the JSON Schema in /capabilities models "
-                                                     "(fireredtts3: n_timesteps, inference_cfg, stop_threshold, "
-                                                     "seed, speed; none for holos and styletts2)")
+                                                     "(liltts: style, style_strength; fireredtts3: n_timesteps, "
+                                                     "inference_cfg, stop_threshold, seed, speed; none for holos "
+                                                     "and styletts2)")
     verbalize: bool = Field(False, description="Spell out numbers/abbreviations first (seq2seq model)")
     lexicon: bool = Field(True, description="false: read without any lexicon rule (stress, name, replace, regex), "
                                             "e.g. to hear a word as the automatic stress says it")
@@ -377,8 +378,8 @@ def _validate(req: SpeechRequest, max_chars: int = MAX_CHARS, formats=FORMATS) -
 
 def model_settings(engine: str) -> dict:
     """JSON Schema of the settings a model accepts (published in /capabilities models)"""
-    return worker.FIRERED_SETTINGS if engine == "fireredtts3" else {"type": "object", "properties": {},
-                                                                     "additionalProperties": False}
+    own = {"fireredtts3": worker.FIRERED_SETTINGS, "liltts": worker.LILTTS_SETTINGS}
+    return own.get(engine, {"type": "object", "properties": {}, "additionalProperties": False})
 
 
 def _check_settings(engine: str, settings: dict | None) -> None:
@@ -393,6 +394,8 @@ def _check_settings(engine: str, settings: dict | None) -> None:
              (isinstance(v, (int, float)) and not isinstance(v, bool)) if kind == "number" else isinstance(v, str)
         if not ok:
             raise HTTPException(422, f"settings.{k}: {kind} expected")
+        if "enum" in spec and v not in spec["enum"]:
+            raise HTTPException(422, f"settings.{k}: one of {spec['enum']}")
         if kind != "string" and not (spec.get("minimum", v) <= v <= spec.get("maximum", v)):
             raise HTTPException(422, f"settings.{k}: {spec.get('minimum')}..{spec.get('maximum')}")
 
@@ -503,7 +506,14 @@ async def health() -> dict:
             "queue_max": QUEUE_MAX, "device": _device(),
             "engine_queues": {e: {"busy": lane(e).busy, "queue_max": QUEUE_MAX} for e in worker.ENGINES},
             "features": FEATURES, "model_info": _model_info(), "perf": PERF.summary(),
+            **({"liltts": _liltts_health()} if "liltts" in worker.ENGINES else {}),
             **({"fireredtts3": f} if (f := await asyncio.to_thread(_firered_health)) else {})}
+
+
+def _liltts_health() -> dict:
+    """for node-info's /capabilities models entry"""
+    return {"revision": f"skypro1111/liltts@{os.environ.get('LILTTS_REVISION', '')[:12]}", "license": "mit",
+            "settings": worker.LILTTS_SETTINGS}
 
 
 FIRERED_REVISION = "drbaph/FireRedTTS3-bf16 fireredtts3_base via Saganaki22/FireRedTTS3-ComfyUI"
@@ -572,9 +582,15 @@ HOLOS_NAMES = {
 }
 
 
+LILTTS_META = {n: {"gender": g, "label": f"{n} — {about}", "name": n, "description": about}
+               for n, g, about in (("Boyd", "male", "чоловічий, зі стилями"), ("Siren", "female", "жіночий, зі стилями"))}
+
+
 def voice_meta(engine: str, names: list[str]) -> dict:
     """{voice: {gender, label[, name, description]}}: Holos presets get a name and a description ("Ярослав — оповідач",
     HOLOS_NAMES; an unknown Speaker_N falls back to a number per gender, "Чоловічий 3"); named voices keep their name. Labels are for display only; requests still use the voice ids and aliases."""
+    if engine == "liltts":
+        return {n: LILTTS_META[n] for n in names}
     female = HOLOS_FEMALE if engine == "holos" else STYLETTS2_FEMALE
     meta, counters = {}, {}
 
@@ -625,6 +641,10 @@ MARKUP = [
 ]
 
 
+LAUGH_MARKUP = {"id": "laugh", "title": "Сміх", "kind": "inline", "insert": " ха-ха-ха ",
+                "syntax": "ха-ха-ха вголос, хе-хе смішок, х-х видих без голосу", "example": "Ха-ха-ха! Оце так новина."}
+
+
 def voices_info() -> dict:
     engines = {}
     for engine in worker.ENGINES:
@@ -645,6 +665,10 @@ def voices_info() -> dict:
         e["default"] = e["voices"][0] if e["voices"] else None
         e["markup"] = [m for m in MARKUP if m["id"] not in ("stress", "stress_long", "respell")]
         e["settings"] = worker.FIRERED_SETTINGS
+    if "liltts" in engines:  # no lengthened stress in its sounds; it reads written laughter
+        e = engines["liltts"]
+        e["markup"] = [m for m in MARKUP if m["id"] != "stress_long"] + [LAUGH_MARKUP]
+        e["settings"] = worker.LILTTS_SETTINGS
     if "styletts2" in engines:
         engines["styletts2"]["models"] = {"multi": "the voices above", "single": "one male narrator (voice ignored)"}
     return {"default_engine": worker.DEFAULT_ENGINE, "default_voice": engines[worker.DEFAULT_ENGINE]["default"],
@@ -721,7 +745,7 @@ async def voices_encode(request: Request, audio: UploadFile = File(...)) -> dict
 
 
 class CustomVoice(BaseModel):
-    model: str = Field("holos", pattern=r"^(holos|fireredtts3)$", description="the model the voice belongs to")
+    model: str = Field("holos", pattern=r"^(holos|liltts|fireredtts3)$", description="the model the voice belongs to")
     name: str = Field(..., min_length=1, max_length=64, description="display name")
     gender: str = Field(..., pattern=r"^(male|female|child)$")
     vector: list[float] | None = Field(None, min_length=256, max_length=256,
@@ -770,6 +794,8 @@ async def voices_custom_put(voice_id: str, req: CustomVoice) -> dict:
 
     if not _re.fullmatch(VOICE_ID, voice_id):
         raise HTTPException(400, "id: 1-48 of a-z 0-9 _ - (starting with a letter or digit)")
+    if req.model == "liltts":
+        raise HTTPException(422, "model liltts takes no custom voices: voice Boyd (male) or Siren (female)")
     if req.model == "holos":
         if req.vector is None:
             raise HTTPException(422, "model holos: vector is required")

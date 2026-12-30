@@ -5,4 +5,5 @@ spacy==3.8.21
 thinc==10.0.0
 spacy-curated-transformers==0.3.1
 pymorphy3==2.0.6
+num2words==0.5.14   # liltts: numbers that reach it unverbalized
 python-multipart==0.0.37   # /v1/voices/encode uploads (was only pulled in by gradio)

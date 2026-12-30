@@ -21,7 +21,7 @@ first voiced phrase of a video comes after ~42 s; with an NVIDIA GPU (RTX 5070 T
 
 | path (gateway) | what |
 |---|---|
-| `/tts/v1/audio/speech`, `/tts/v1/audio/speech/stream`, `/tts/v1/jobs` | Ukrainian TTS (HolosTTS; StyleTTS2 opt-in): whole lectures, streaming (first sound ~1.5 s warm), jobs with history and subtitles; Markdown/URL cleanup, English names, numbers, Roman numerals, initials, brackets, stress lexicon |
+| `/tts/v1/audio/speech`, `/tts/v1/audio/speech/stream`, `/tts/v1/jobs` | Ukrainian TTS (HolosTTS; LilTTS: two voices with emotions and laughter; StyleTTS2 opt-in): whole lectures, streaming (first sound ~1.5 s warm), jobs with history and subtitles; Markdown/URL cleanup, English names, numbers, Roman numerals, initials, brackets, stress lexicon |
 | `/stt/v1/audio/transcriptions` | Whisper large-v3-turbo (OpenAI-compatible) |
 | `/translate/v1/translate`, `/translate/v1/punctuate` | → Ukrainian: Opus-MT (en, de, ru, be, pl, cs, sk, fr, es, it, pt), punctuation + capitals + sentences for raw captions |
 | `/diarize/v1/diarize` | who speaks when, each speaker's gender (pyannote community-1 on a GPU, sherpa-onnx on a CPU) |
@@ -87,4 +87,4 @@ proposals: GitHub Issues.
 
 ## License
 
-Apache-2.0 (LICENSE). Models and third-party components keep their own licenses: see NOTICE.
+Apache-2.0 (LICENSE). Models and third-party components keep their own licenses: see NOTICE. LilTTS ([skypro1111/liltts](https://github.com/skypro1111/liltts)): code Apache-2.0, weights MIT, dataset CC BY 4.0.

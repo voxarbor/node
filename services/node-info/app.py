@@ -223,7 +223,7 @@ STT_SETTINGS = {"type": "object", "additionalProperties": False, "properties": {
     "hotwords": {"type": "string", "maxLength": 500,
                  "description": "words to prefer (names, game terms), space-separated"}}}
 # VRAM a model needs on a GPU, rough estimates (0 on CPU); not limits
-VRAM_GB = {"fireredtts3": 11.0, "holos": 1.5, "styletts2": 1.5, "whisper": 2.0, "pyannote-community-1": 1.0}
+VRAM_GB = {"fireredtts3": 11.0, "holos": 1.5, "liltts": 0.5, "styletts2": 1.5, "whisper": 2.0, "pyannote-community-1": 1.0}
 
 
 def _whisper_id(model: str) -> str:
@@ -255,6 +255,10 @@ def models(services: dict) -> list[dict]:
         engines = tts.get("engines") or {"holos": {}}
         if "holos" in engines:
             add("holos", "tts", "holos", "tts", tts, at("patriotyk/HolosTTS", tts.get("model_revision")), "mit")
+        lt = tts.get("liltts")  # tts 0.15+: its revision and settings schema
+        if "liltts" in engines and lt:
+            add("liltts", "tts", "liltts", "tts", tts, lt.get("revision"), lt.get("license", "mit"))
+            out[-1]["settings"] = lt.get("settings") or NO_SETTINGS
         if "styletts2" in engines:
             add("styletts2", "tts", "styletts2", "tts", tts, "patriotyk/styletts2-ukrainian", "mit")
         fr = tts.get("fireredtts3")  # ComfyUI with the FireRedTTS3 nodes behind node-tts (VoxArbor Desktop plugin)
@@ -340,6 +344,8 @@ def _probe(name: str, url: str, st: dict) -> dict:
             s["features"] = h.get("features", [])
             if h.get("engine_queues"):  # tts 0.13+: {engine: {busy, queue_max}}; fireredtts3 has its own queue
                 s["engine_queues"] = h["engine_queues"]
+            if h.get("liltts"):  # revision, settings schema
+                s["liltts"] = h["liltts"]
             if h.get("fireredtts3"):  # its ComfyUI: up, revision, settings schema
                 s["fireredtts3"] = h["fireredtts3"]
             s["perf"] = h.get("perf")   # audio seconds synthesized per second of work, last hour

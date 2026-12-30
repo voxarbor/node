@@ -95,3 +95,15 @@ assert m["fireredtts3"]["device"] == "cuda" and m["fireredtts3"]["vram_gb"] == 1
 assert not {x["id"] for x in ni.models({"tts": dict(tts, engines={"holos": {}})})} & {"fireredtts3"}
 assert ni.models({"tts": dict(tts, fireredtts3=dict(fr, available=False))})[1]["available"] is False
 print("fireredtts3 model ok")
+
+# liltts: listed from what tts reports about it, beside holos; a tts without it (older) adds nothing
+lt = {"revision": "skypro1111/liltts@b646ae3a5de2", "license": "mit",
+      "settings": {"type": "object", "properties": {"style": {"type": "string", "enum": ["sad"]}}}}
+tts = {"available": True, "healthy": True, "device": "cuda", "engines": {"holos": {}, "liltts": {}}, "liltts": lt}
+m = {x["id"]: x for x in ni.models({"tts": tts})}
+assert set(m) == {"holos", "liltts"} and m["liltts"]["kind"] == "tts" and m["liltts"]["engine"] == "liltts", m
+assert (m["liltts"]["revision"], m["liltts"]["license"], m["liltts"]["settings"]) == (lt["revision"], "mit", lt["settings"])
+assert m["liltts"]["device"] == "cuda" and 0 < m["liltts"]["vram_gb"] <= 1.0 and m["liltts"]["available"] is True, m
+assert {x["id"] for x in ni.models({"tts": dict(tts, engines={"holos": {}})})} == {"holos"}
+assert {x["id"] for x in ni.models({"tts": {k: v for k, v in tts.items() if k != "liltts"}})} == {"holos"}
+print("liltts model ok")

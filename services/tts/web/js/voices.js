@@ -2,8 +2,8 @@
 import { api } from './api.js';
 import { icon, toast } from './util.js';
 
-export const ENGINE_LABELS = { holos: 'HolosTTS', styletts2: 'StyleTTS2' };
-export const ENGINE_HINTS = { holos: 'швидший, 27 голосів', styletts2: 'повільніший, 31 голос' };
+export const ENGINE_LABELS = { holos: 'HolosTTS', liltts: 'LilTTS', styletts2: 'StyleTTS2' };
+export const ENGINE_HINTS = { holos: 'швидший, 27 голосів', styletts2: 'повільніший, 31 голос', liltts: 'легкий, 2 голоси' };
 // purpose aliases only: gender aliases (male2, female…) would clash with the numbered labels («Чоловічий 13»)
 const PURPOSE_LABELS = { history: 'історія, факти', news: 'новини', tale: 'казки' };
 const GENDER_ALIAS = /^(male|female|child)\d*$/;

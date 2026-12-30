@@ -17,8 +17,12 @@ Text-to-speech
   consent; every installed custom voice carries a consent reference.
 - StyleTTS2-ukrainian, patriotyk/styletts2_ukrainian_single (MIT), patriotyk/styletts2_ukrainian_multispeaker
   (license not stated on the model page) and the preset voices of the Space patriotyk/styletts2-ukrainian (MIT).
-  OPT-IN (TTS_ENGINES=holos,styletts2), off by default: the multi-speaker preset voices are named after real
+  OPT-IN (TTS_ENGINES=holos,liltts,styletts2), off by default: the multi-speaker preset voices are named after real
   narrators; make sure you may use them before publishing anything made with them.
+- LilTTS (skypro1111/liltts, on by default; voices Boyd and Siren), Copyright 2026 The liltts authors: code
+  github.com/skypro1111/liltts at commit d8733ce1 - Apache-2.0; weights huggingface.co/skypro1111/liltts (liltts.pt)
+  at revision b646ae3a - MIT; the dataset its tagged voices were trained on
+  (skypro1111/ukrainian_emotional_dataset) - CC-BY-4.0. num2words (its number rules) - LGPL-2.1.
 - FireRedTTS3, FireRedTeam (FireRedTeam/FireRedTTS3) - Apache-2.0; bf16 weights drbaph/FireRedTTS3-bf16 (a mirror of
   the same weights). OPT-IN, VoxArbor Desktop only: synthesized by a local ComfyUI (GPL-3.0, a separate program)
   with the custom nodes Saganaki22/FireRedTTS3-ComfyUI (MIT; the fork perfectmodelslab/FireRedTTS3-ComfyUI at
