@@ -338,7 +338,7 @@ stays `holos`). It runs in the same worker and queue as Holos, loaded on the fir
 - Opt-out: `LILTTS=off` wins over `TTS_ENGINES`; no other model takes its place (a node with LilTTS alone then lists
   no engines: `GET /v1/voices` has `engines: {}`, `default_engine: null`, speech requests are 422).
 - A light node (`install.sh --light`) runs tts with LilTTS alone (`TTS_ENGINES` and `TTS_DEFAULT_ENGINE` `liltts`,
-  `TTS_MEM` 3g, CPU). On a node without `holos` there is no `engines.holos` in the voice list and custom voices from a
+  `TTS_MEM` 4g, CPU). On a node without `holos` there is no `engines.holos` in the voice list and custom voices from a
   recording are not offered: `voice_create.zero_shot` false, `POST /v1/voices/encode` and a Holos
   `PUT /v1/voices/custom/{id}` answer 409.
 

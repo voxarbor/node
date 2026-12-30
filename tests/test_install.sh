@@ -130,7 +130,7 @@ no() { grep -q "^$1=" "$T/node2/.env" && fail "$2: $(grep "^$1=" "$T/node2/.env"
 offs() { sed -n 's/^  \([a-z-]*\): { scale: 0.*/\1/p' "$T/node2/compose.override.yaml" | paste -sd, -; }
 rm -rf "$T/node2"
 out=$(again --light)
-for l in NODE_SERVICES=translate,tts TTS_ENGINES=liltts TTS_DEFAULT_ENGINE=liltts TTS_CPUS=4 TTS_THREADS=4 TTS_MEM=3g \
+for l in NODE_SERVICES=translate,tts TTS_ENGINES=liltts TTS_DEFAULT_ENGINE=liltts TTS_CPUS=4 TTS_THREADS=4 TTS_MEM=4g \
          TRANSLATE_CPUS=4 TRANSLATE_MEM=4g COMPOSE_FILE=; do
   case "$l" in COMPOSE_FILE=) no COMPOSE_FILE "a light node is CPU only" ;; *) has "$l" "fresh --light" ;; esac
 done
@@ -158,7 +158,7 @@ for k in TTS_ENGINES TTS_DEFAULT_ENGINE TTS_MEM; do no $k "--light --no-liltts";
 printf 'NODE_TOKEN=%032d\nTTS_ENGINES=holos\nTTS_CPUS=8\nTTS_THREADS=2\nNODE_SERVICES=translate\n' 1 > "$T/node2/.env"
 again --light >/dev/null
 has TTS_ENGINES=liltts "old light node"; has TTS_DEFAULT_ENGINE=liltts "old light node"; has TTS_CPUS=4 "old light node"
-has TTS_MEM=3g "old light node"; has NODE_SERVICES=translate,tts "old light node"
+has TTS_MEM=4g "old light node"; has NODE_SERVICES=translate,tts "old light node"
 # a full node: --no-liltts / --liltts
 rm -rf "$T/node2"
 again --services tts,stt --no-liltts >/dev/null; has LILTTS=off "full --no-liltts"

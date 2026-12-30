@@ -34,7 +34,7 @@ usage() {
   --gpu auto|off        auto: відеокарта NVIDIA, якщо Docker її бачить (типово); off: лише процесор
   --mode normal|gentle  gentle — економний режим: одна задача за раз, половина потоків
   --light               легкий вузол: переклад, пунктуація й озвучення LilTTS (без stt, diarize, fetch і
-                        відеокарти): переклад до 4 потоків і 4 ГБ пам'яті, озвучення до 4 потоків і 3 ГБ.
+                        відеокарти): переклад до 4 потоків і 4 ГБ пам'яті, озвучення до 4 потоків і 4 ГБ.
                         Такий вузол координатор приймає лише від адміністратора
   --no-liltts           без моделі озвучення LilTTS (LILTTS=off у .env; з --light: лише переклад)
   --liltts              знову увімкнути LilTTS. Без обох параметрів лишається, як було
@@ -240,7 +240,7 @@ setenv NODE_TOKEN "$TOKEN"
 [ "$LT" != off ] || setenv LILTTS off; [ "$LT" != on ] || setenv LILTTS ""
 t=4; [ "$N" -ge 4 ] || t=$N   # what a light node's services get at most: it shares its machine
 if [ -z "$LIGHT" ] && grep -q '^NODE_LIGHT=1' .env; then   # a light node made a full one: the defaults below apply again
-  dropenv TTS_ENGINES liltts; dropenv TTS_DEFAULT_ENGINE liltts; dropenv TTS_MEM 3g
+  dropenv TTS_ENGINES liltts; dropenv TTS_DEFAULT_ENGINE liltts; dropenv TTS_MEM 4g
   dropenv TTS_CPUS "$t"; dropenv TTS_THREADS "$t"; setenv NODE_LIGHT ""
 fi
 if [ -n "$PORT" ]; then setenv GATEWAY_PORT "127.0.0.1:$PORT"; else keepenv GATEWAY_PORT 127.0.0.1:8790; fi   # local only: the node dials out
@@ -257,7 +257,7 @@ if [ -n "$LIGHT" ]; then   # a light node shares its machine: translation gets a
   if [ -z "$LT_OFF" ]; then   # its voice: LilTTS alone, bounded. Set once (over the installer's own earlier lines),
     if grep -q '^NODE_LIGHT=1' .env; then set_light=keepenv; else set_light=setenv; fi   # then the owner's
     $set_light TTS_ENGINES liltts; $set_light TTS_DEFAULT_ENGINE liltts
-    $set_light TTS_CPUS "$t"; $set_light TTS_THREADS "$t"; $set_light TTS_MEM 3g
+    $set_light TTS_CPUS "$t"; $set_light TTS_THREADS "$t"; $set_light TTS_MEM 4g
     setenv NODE_LIGHT 1
   fi
 fi

@@ -17,5 +17,5 @@ tts() { env -u TTS_ENGINES -u TTS_DEFAULT_ENGINE -u TTS_MEM -u LILTTS NODE_TOKEN
   -f compose.yaml config --format json | python3 -c "import json,sys; s = json.load(sys.stdin)['services']['tts']; e = s['environment']
 print(e['TTS_ENGINES'], e['TTS_DEFAULT_ENGINE'], e.get('LILTTS') or '-', int(s['deploy']['resources']['limits']['memory']) // 1024**3)"; }
 v=$(tts); [ "$v" = "holos,liltts holos - 8" ] || { echo "FAIL: tts defaults: $v"; exit 1; }
-v=$(tts TTS_ENGINES=liltts TTS_DEFAULT_ENGINE=liltts TTS_MEM=3g LILTTS=off); [ "$v" = "liltts liltts off 3" ] || { echo "FAIL: tts set: $v"; exit 1; }
+v=$(tts TTS_ENGINES=liltts TTS_DEFAULT_ENGINE=liltts TTS_MEM=4g LILTTS=off); [ "$v" = "liltts liltts off 4" ] || { echo "FAIL: tts set: $v"; exit 1; }
 echo "COMPOSE ENV OK"
